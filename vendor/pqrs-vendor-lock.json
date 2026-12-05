@@ -1,0 +1,13 @@
+[
+  "nod",
+  "pqrs_cf_run_loop_thread",
+  "pqrs_dispatcher",
+  "pqrs_osx_autorelease_pool",
+  "pqrs_osx_iokit_iterator",
+  "pqrs_osx_iokit_object_ptr",
+  "pqrs_osx_iokit_registry_entry",
+  "pqrs_osx_iokit_types",
+  "pqrs_osx_kern_return",
+  "type_safe",
+  "ut"
+]
