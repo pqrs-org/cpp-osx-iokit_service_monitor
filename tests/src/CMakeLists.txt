@@ -24,3 +24,6 @@ target_link_libraries(
   "-framework CoreFoundation"
   "-framework IOKit"
 )
+
+add_executable(lifetime_test lifetime_test.cpp)
+target_link_libraries(lifetime_test "-framework CoreFoundation" "-framework IOKit")

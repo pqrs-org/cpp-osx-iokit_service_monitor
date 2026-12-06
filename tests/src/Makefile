@@ -10,3 +10,4 @@ clean:
 
 run:
 	MallocNanoZone=0 ./build/test
+	MallocNanoZone=0 ./build/lifetime_test
