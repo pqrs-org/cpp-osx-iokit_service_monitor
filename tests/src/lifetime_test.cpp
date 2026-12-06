@@ -1,3 +1,4 @@
+#include <CoreFoundation/CFRunLoop.h>
 #include <IOKit/IOKitLib.h>
 #include <atomic>
 #include <boost/ut.hpp>
@@ -5,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -20,6 +22,22 @@ unsigned int notification_ports_destroyed = 0;
 unsigned int scans = 0;
 std::atomic<unsigned int> registry_id_queries{0};
 std::function<kern_return_t()> scan_result;
+bool fail_notification_port = false;
+std::optional<kern_return_t> match_registration_error;
+std::optional<kern_return_t> termination_registration_error;
+thread_local bool watch_run_loop_enqueues = false;
+std::atomic<unsigned int> run_loop_enqueues_after_stop{0};
+
+void fake_perform_run_loop_block(CFRunLoopRef loop, CFTypeRef mode, void (^block)()) {
+  if (watch_run_loop_enqueues) {
+    ++run_loop_enqueues_after_stop;
+  }
+  CFRunLoopPerformBlock(loop, mode, block);
+}
+
+IONotificationPortRef fake_create_notification_port(mach_port_t port) {
+  return fail_notification_port ? nullptr : IONotificationPortCreate(port);
+}
 
 kern_return_t fake_add_matching_notification(IONotificationPortRef,
                                              const io_name_t type,
@@ -29,7 +47,11 @@ kern_return_t fake_add_matching_notification(IONotificationPortRef,
                                              io_iterator_t* iterator) {
   CFRelease(matching);
   ++notification_registrations;
-  remaining_services = std::strcmp(type, kIOFirstMatchNotification) == 0 ? initially_matched_services : 0;
+  const auto is_match = std::strcmp(type, kIOFirstMatchNotification) == 0;
+  if (const auto& error = is_match ? match_registration_error : termination_registration_error) {
+    return *error;
+  }
+  remaining_services = is_match ? initially_matched_services : 0;
   *iterator = 1;
   return KERN_SUCCESS;
 }
@@ -68,6 +90,8 @@ kern_return_t fake_retain_or_release(io_object_t) {
 }
 } // namespace
 
+#define CFRunLoopPerformBlock fake_perform_run_loop_block
+#define IONotificationPortCreate fake_create_notification_port
 #define IONotificationPortDestroy fake_destroy_notification_port
 #define IOServiceAddMatchingNotification fake_add_matching_notification
 #define IOServiceGetMatchingServices fake_get_matching_services
@@ -80,12 +104,13 @@ kern_return_t fake_retain_or_release(io_object_t) {
 namespace {
 using monitor = pqrs::osx::iokit_service_monitor;
 
-void wait(std::future<void> future) {
+template <typename T>
+T wait(std::future<T> future) {
   if (!boost::ut::expect(future.wait_for(5s) == std::future_status::ready)) {
     // A stuck destructor cannot be joined by fixture cleanup.
     std::abort();
   }
-  future.get();
+  return future.get();
 }
 
 struct fixture final {
@@ -97,6 +122,10 @@ struct fixture final {
     scans = 0;
     registry_id_queries = 0;
     scan_result = {};
+    fail_notification_port = false;
+    match_registration_error.reset();
+    termination_registration_error.reset();
+    run_loop_enqueues_after_stop = 0;
     clock->set_now(pqrs::dispatcher::time_point(2ms));
   }
 
@@ -148,6 +177,368 @@ int main() {
   using namespace boost::ut;
   using namespace boost::ut::literals;
 
+  "start completion reports successful, degraded, and failed registration"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+
+    auto start = [&] {
+      std::promise<monitor::start_result> started;
+      m->async_start([&](auto result) { started.set_value(result); });
+      return wait(started.get_future());
+    };
+    auto stop = [&] {
+      std::promise<void> stopped;
+      m->async_stop([&] { stopped.set_value(); });
+      wait(stopped.get_future());
+    };
+
+    fail_notification_port = true;
+    auto failed = start();
+    expect(failed.status == monitor::start_status::failed);
+    expect(failed.setup_error && failed.setup_error->get() == kIOReturnError);
+
+    fail_notification_port = false;
+    match_registration_error = kIOReturnNoResources;
+    termination_registration_error = kIOReturnUnsupported;
+    auto degraded = start();
+    expect(degraded.status == monitor::start_status::degraded);
+    expect(degraded.match_registration_error &&
+           degraded.match_registration_error->get() == kIOReturnNoResources);
+    expect(degraded.termination_registration_error &&
+           degraded.termination_registration_error->get() == kIOReturnUnsupported);
+    f.with_dispatcher_paused([] {});
+    expect(scans == 1_u);
+    stop();
+
+    match_registration_error.reset();
+    termination_registration_error.reset();
+    auto started = start();
+    expect(started.status == monitor::start_status::started);
+    expect(!started.setup_error && !started.match_registration_error && !started.termination_registration_error);
+    stop();
+  };
+
+  "dispatcher code can chain start and stop through their completion handlers"_test = [] {
+    fixture f(1, 1);
+    auto m = f.make_monitor();
+    bool matched_on_dispatcher = false;
+    m->connect_service_matched([&](auto, auto) {
+      matched_on_dispatcher = f.dispatcher->dispatcher_thread();
+    });
+    bool start_on_dispatcher = false;
+    bool started_after_match = false;
+    auto start_status = monitor::start_status::failed;
+    bool stop_on_dispatcher = false;
+    unsigned int ports_destroyed_before_stop = 0;
+    std::promise<void> stopped;
+    auto object_id = pqrs::dispatcher::make_new_object_id();
+    f.dispatcher->attach(object_id);
+    f.dispatcher->enqueue(object_id, [&] {
+      m->async_start([&](auto result) {
+        start_on_dispatcher = f.dispatcher->dispatcher_thread();
+        started_after_match = matched_on_dispatcher;
+        start_status = result.status;
+
+        m->async_stop([&] {
+          stop_on_dispatcher = f.dispatcher->dispatcher_thread();
+          ports_destroyed_before_stop = notification_ports_destroyed;
+          stopped.set_value();
+        });
+      });
+    });
+
+    wait(stopped.get_future());
+    f.dispatcher->detach(object_id);
+    expect(start_status == monitor::start_status::started);
+    expect(start_on_dispatcher);
+    expect(started_after_match);
+    expect(stop_on_dispatcher);
+    expect(ports_destroyed_before_stop == 1_u);
+  };
+
+  "a stop handler runs after the last run-loop enqueue for its request"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::promise<monitor::start_result> started;
+    m->async_start([&](auto result) { started.set_value(result); });
+    expect(wait(started.get_future()).status == monitor::start_status::started);
+
+    std::promise<void> stopped;
+    m->async_stop([&] {
+      watch_run_loop_enqueues = true;
+      stopped.set_value();
+    });
+    wait(stopped.get_future());
+    f.with_dispatcher_paused([] {});
+    f.sync_run_loop();
+    expect(run_loop_enqueues_after_stop.load() == 0_u);
+  };
+
+  "a completion handler can destroy its monitor on the dispatcher"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::promise<monitor::start_result> started;
+    m->async_start([&](auto result) { started.set_value(result); });
+    expect(wait(started.get_future()).status == monitor::start_status::started);
+
+    bool on_dispatcher = false;
+    std::promise<void> stopped;
+    m->async_stop([&] {
+      on_dispatcher = f.dispatcher->dispatcher_thread();
+      m.reset();
+      // Let disposal run before the stop handler returns.
+      f.sync_run_loop();
+      stopped.set_value();
+    });
+
+    wait(stopped.get_future());
+    expect(on_dispatcher);
+    expect(m == nullptr);
+    expect(notification_ports_destroyed == 1_u);
+  };
+
+  "dispatcher termination discards handlers without draining its queue"_test = [] {
+    fixture f(0, 0);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto gate = release.get_future();
+    auto object_id = pqrs::dispatcher::make_new_object_id();
+    f.dispatcher->attach(object_id);
+    f.dispatcher->enqueue(object_id, [&] {
+      entered.set_value();
+      gate.wait();
+    });
+    wait(entered.get_future());
+
+    auto m = f.make_monitor();
+    std::atomic<unsigned int> callbacks{0};
+    std::promise<void> discarded;
+    auto capture = std::shared_ptr<std::promise<void>>(&discarded, [](auto* signal) {
+      signal->set_value();
+    });
+    m->async_start([&, capture](auto) { ++callbacks; });
+    m->async_stop([&, capture] { ++callbacks; });
+    m->async_start([&, capture](auto) { ++callbacks; });
+    capture.reset();
+    f.sync_run_loop();
+    expect(notification_ports_destroyed == 1_u);
+
+    std::jthread terminate([&] { f.dispatcher->terminate(); });
+    wait(discarded.get_future());
+    expect(notification_ports_destroyed == 2_u);
+    release.set_value();
+    terminate.join();
+    f.dispatcher->detach(object_id);
+
+    m->async_start([&](auto) { ++callbacks; });
+    f.sync_run_loop();
+    expect(notification_registrations == 4_u);
+    expect(callbacks.load() == 0_u);
+  };
+
+  "destruction cancels pending completions without waiting for the dispatcher"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::atomic<unsigned int> callbacks{0};
+
+    std::promise<void> discarded;
+    auto capture = std::shared_ptr<std::promise<void>>(&discarded, [](auto* signal) {
+      signal->set_value();
+    });
+    f.with_dispatcher_paused([&] {
+      m->async_start([&, capture](auto) { ++callbacks; });
+      m->async_stop([&, capture] { ++callbacks; });
+      capture.reset();
+      f.sync_run_loop();
+      m.reset();
+      f.sync_run_loop();
+      wait(discarded.get_future());
+    });
+    expect(notification_ports_destroyed == 1_u);
+    expect(callbacks.load() == 0_u);
+  };
+
+  "destroying captures leaves the run loop available to the dispatcher"_test = [] {
+    struct client final : pqrs::dispatcher::extra::dispatcher_client {
+      using dispatcher_client::dispatcher_client;
+
+      ~client() override {
+        detaching->set_value();
+        detach_from_dispatcher();
+        detached->set_value();
+      }
+
+      std::shared_ptr<std::promise<void>> detaching = std::make_shared<std::promise<void>>();
+      std::shared_ptr<std::promise<void>> detached = std::make_shared<std::promise<void>>();
+    };
+
+    for (bool subscription : {false, true}) {
+      fixture f(0, 0);
+      auto owner = std::make_shared<client>(f.dispatcher);
+      auto detaching = owner->detaching->get_future();
+      auto detached = owner->detached->get_future();
+      auto m = f.make_monitor();
+
+      std::promise<void> entered;
+      std::promise<void> release;
+      auto gate = release.get_future();
+      std::promise<void> returned;
+      owner->enqueue_to_dispatcher([&] {
+        entered.set_value();
+        gate.wait();
+
+        auto barrier = std::make_shared<std::promise<void>>();
+        f.run_loop->enqueue(^{ barrier->set_value(); });
+        barrier->get_future().wait();
+        returned.set_value();
+      });
+      wait(entered.get_future());
+
+      if (subscription) {
+        m->connect_service_matched([owner](auto, auto) {});
+      } else {
+        m->async_stop([owner] {});
+      }
+      owner.reset();
+      f.sync_run_loop();
+      m.reset();
+
+      // The last owner is released by monitor cleanup, while its dispatcher
+      // task still needs to cross a run-loop barrier before it can return.
+      wait(std::move(detaching));
+      release.set_value();
+      wait(returned.get_future());
+      wait(std::move(detached));
+    }
+  };
+
+  "shutdown waits for capture destructors that need both workers"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::promise<void> destructor_entered;
+    std::promise<void> release_destructor;
+    auto destructor_gate = release_destructor.get_future().share();
+
+    std::atomic<bool> released{false};
+    std::atomic<bool> earlier_capture_released{false};
+    std::promise<void> earlier_destructor_entered;
+    std::shared_ptr<void> earlier_capture(nullptr, [&](void*) {
+      earlier_destructor_entered.set_value();
+      destructor_gate.wait();
+      earlier_capture_released = true;
+    });
+    auto earlier_connection = m->connect_service_matched([earlier_capture](auto, auto) {});
+    earlier_capture.reset();
+    earlier_connection.disconnect();
+    wait(earlier_destructor_entered.get_future());
+    auto dispatcher_barrier = pqrs::dispatcher::make_new_object_id();
+    f.dispatcher->attach(dispatcher_barrier);
+
+    // The last reference belongs to the subscription and the queued stop.
+    std::shared_ptr<void> capture(nullptr, [&](void*) {
+      destructor_entered.set_value();
+      destructor_gate.wait();
+
+      auto run_loop_ready = std::make_shared<std::promise<void>>();
+      f.run_loop->enqueue(^{ run_loop_ready->set_value(); });
+      run_loop_ready->get_future().wait();
+
+      std::promise<void> dispatcher_ready;
+      f.dispatcher->enqueue(dispatcher_barrier, [&] { dispatcher_ready.set_value(); });
+      dispatcher_ready.get_future().wait();
+      released = true;
+    });
+
+    auto connection = m->connect_service_matched([capture](auto, auto) {});
+    std::atomic<bool> stop_called{false};
+    std::promise<void> shutdown;
+    auto completed = shutdown.get_future();
+    bool completed_on_dispatcher = false;
+    bool released_before_completion = false;
+    unsigned int ports_destroyed_at_completion = 0;
+
+    f.with_dispatcher_paused([&] {
+      m->async_start();
+      f.sync_run_loop();
+      m->async_stop([&, capture] { stop_called = true; });
+      capture.reset();
+      m->async_shutdown([&] {
+        completed_on_dispatcher = f.dispatcher->dispatcher_thread();
+        released_before_completion = released.load() && earlier_capture_released.load();
+        ports_destroyed_at_completion = notification_ports_destroyed;
+        shutdown.set_value();
+      });
+      f.sync_run_loop();
+    });
+
+    wait(destructor_entered.get_future());
+    expect(completed.wait_for(0s) == std::future_status::timeout);
+    release_destructor.set_value();
+    wait(std::move(completed));
+    expect(completed_on_dispatcher);
+    expect(released_before_completion);
+    expect(ports_destroyed_at_completion == 1_u);
+    expect(!stop_called.load());
+    expect(!connection.connected());
+    f.dispatcher->detach(dispatcher_barrier);
+  };
+
+  "shutdown is terminal and can notify additional callers on the dispatcher"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    auto capture = std::make_shared<int>(42);
+    auto weak_capture = std::weak_ptr(capture);
+
+    auto object_id = pqrs::dispatcher::make_new_object_id();
+    f.dispatcher->attach(object_id);
+    std::promise<void> shutdown;
+    bool completed_on_dispatcher = false;
+    bool completion_kept_capture = false;
+    auto match_handler = [](auto, auto) {};
+    std::atomic<unsigned int> late_matches{0};
+
+    f.dispatcher->enqueue(object_id, [&] {
+      m->async_shutdown();
+      m->async_shutdown([&, capture] {
+        completion_kept_capture = !weak_capture.expired();
+        m->async_shutdown([&] {
+          completed_on_dispatcher = f.dispatcher->dispatcher_thread();
+          shutdown.set_value();
+        });
+      });
+      capture.reset();
+    });
+
+    wait(shutdown.get_future());
+    expect(completed_on_dispatcher);
+    expect(completion_kept_capture);
+    expect(!m->connect_service_matched(match_handler).connected());
+    m->async_start([&](auto) { ++late_matches; });
+    m->async_stop([&] { ++late_matches; });
+    f.sync_run_loop();
+    f.with_dispatcher_paused([] {});
+    expect(notification_registrations == 0_u);
+    expect(late_matches.load() == 0_u);
+    f.dispatcher->detach(object_id);
+  };
+
+  "a shut down monitor can be destroyed after its workers terminate"_test = [] {
+    std::weak_ptr<pqrs::cf::run_loop_thread> run_loop;
+    {
+      fixture f(0, 0);
+      run_loop = f.run_loop;
+      auto m = f.make_monitor();
+      std::promise<void> shutdown;
+      m->async_shutdown([&] { shutdown.set_value(); });
+      wait(shutdown.get_future());
+
+      f.run_loop->terminate();
+      f.dispatcher->terminate();
+      m.reset();
+    }
+    expect(run_loop.expired());
+  };
+
   "destroying a monitor on its run loop skips pending start and stop"_test = [] {
     fixture f(0, 0);
     auto m = f.make_monitor();
@@ -171,7 +562,7 @@ int main() {
     auto on_run_loop = f.make_monitor();
     auto on_dispatcher = f.make_monitor();
 
-    on_run_loop->service_matched.connect([&](auto, auto) {
+    on_run_loop->connect_service_matched([&](auto, auto) {
       auto destroy_on_run_loop = &on_run_loop;
       auto run_loop_entered = std::make_shared<std::promise<void>>();
       auto destroyed = run_loop_destroyed;
@@ -182,7 +573,8 @@ int main() {
       });
       wait(run_loop_entered->get_future());
 
-      // The other destructor must wait for this in-flight callback to return.
+      // The other destructor can return while this dispatcher callback is running.
+      wait(run_loop_destroyed->get_future());
       on_dispatcher.reset();
       dispatcher_destroyed.set_value();
     });
@@ -192,7 +584,6 @@ int main() {
     on_run_loop->async_start();
 
     wait(dispatcher_destroyed.get_future());
-    wait(run_loop_destroyed->get_future());
     f.sync_run_loop();
     expect(notification_registrations == 4_u);
     expect(notification_ports_destroyed == 2_u);
@@ -203,7 +594,7 @@ int main() {
       fixture f(0, 1);
       unsigned int matches = 0;
       auto m = f.make_monitor();
-      m->service_matched.connect([&](auto, auto) { ++matches; });
+      m->connect_service_matched([&](auto, auto) { ++matches; });
 
       f.with_dispatcher_paused([&] {
         m->async_start();
@@ -226,7 +617,7 @@ int main() {
     fixture f(0, 0);
     unsigned int errors = 0;
     auto m = f.make_monitor();
-    m->error_occurred.connect([&](const auto&, auto) { ++errors; });
+    m->connect_error_occurred([&](const auto&, auto) { ++errors; });
     scan_result = [&] {
       m->async_stop();
       f.sync_run_loop();
@@ -254,7 +645,7 @@ int main() {
     fixture f(3, 2);
     std::vector<pqrs::osx::iokit_registry_entry_id::value_t> terminated_ids;
     auto m = f.make_monitor();
-    m->service_terminated.connect([&](auto id) { terminated_ids.push_back(id); });
+    m->connect_service_terminated([&](auto id) { terminated_ids.push_back(id); });
 
     f.with_dispatcher_paused([&] {
       m->async_start();
@@ -272,7 +663,7 @@ int main() {
     std::promise<void> second_match;
     std::vector<pqrs::osx::iokit_registry_entry_id::value_t> matched_ids;
     auto m = f.make_monitor();
-    m->service_matched.connect([&](auto id, auto) {
+    m->connect_service_matched([&](auto id, auto) {
       matched_ids.push_back(id);
       if (matched_ids.size() == 1) {
         first_match.set_value();
@@ -287,6 +678,7 @@ int main() {
     m->async_start();
     wait(second_match.get_future());
     m.reset();
+    f.sync_run_loop();
 
     if (expect(matched_ids.size() == 2_u)) {
       expect(matched_ids[0] == matched_ids[1]);
@@ -299,18 +691,21 @@ int main() {
     fixture f(0, 2);
     std::promise<void> destroyed;
     unsigned int matches = 0;
+    unsigned int later_matches = 0;
     auto m = f.make_monitor();
-    m->service_matched.connect([&](auto, auto) {
+    m->connect_service_matched([&](auto, auto) {
       if (++matches == 1) {
         m.reset();
         destroyed.set_value();
       }
     });
+    m->connect_service_matched([&](auto, auto) { ++later_matches; });
     m->async_start();
 
     wait(destroyed.get_future());
     f.dispatcher->terminate();
     expect(matches == 1_u);
+    expect(later_matches == 0_u);
   };
 
   "a scan stops after its termination callback destroys the monitor"_test = [] {
@@ -319,8 +714,8 @@ int main() {
     unsigned int matches = 0;
     unsigned int terminations = 0;
     auto m = f.make_monitor();
-    m->service_matched.connect([&](auto, auto) { ++matches; });
-    m->service_terminated.connect([&](auto) {
+    m->connect_service_matched([&](auto, auto) { ++matches; });
+    m->connect_service_terminated([&](auto) {
       if (++terminations == 1) {
         m.reset();
         destroyed.set_value();

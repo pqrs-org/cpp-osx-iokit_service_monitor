@@ -25,7 +25,7 @@ int main() {
                                                                               run_loop_thread,
                                                                               matching_dictionary);
 
-    service_monitor->service_matched.connect([](auto&& registry_entry_id, auto&& service_ptr) {
+    service_monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
 
       io_name_t name;
@@ -39,18 +39,22 @@ int main() {
       std::cout << std::endl;
     });
 
-    service_monitor->service_terminated.connect([](auto&& registry_entry_id) {
+    service_monitor->connect_service_terminated([](auto&& registry_entry_id) {
       std::cout << "service_terminated registry_entry_id:" << registry_entry_id << std::endl;
       std::cout << std::endl;
     });
 
-    service_monitor->error_occurred.connect([](auto&& message, auto&& kern_return) {
+    service_monitor->connect_error_occurred([](auto&& message, auto&& kern_return) {
       std::cerr << "error_occurred " << message << " " << kern_return << std::endl;
     });
 
     service_monitor->async_start();
 
     global_wait->wait_notice();
+
+    auto shutdown = pqrs::make_thread_wait();
+    service_monitor->async_shutdown([shutdown] { shutdown->notify(); });
+    shutdown->wait_notice();
 
     CFRelease(matching_dictionary);
   }

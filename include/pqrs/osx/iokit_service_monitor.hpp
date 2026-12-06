@@ -8,6 +8,8 @@
 
 // `pqrs::osx::iokit_service_monitor` can be used safely in a multi-threaded environment.
 
+#include <functional>
+#include <memory>
 #include <nod/nod.hpp>
 #include <optional>
 #include <pqrs/cf/run_loop_thread.hpp>
@@ -23,13 +25,33 @@
 namespace pqrs::osx {
 class iokit_service_monitor final {
 public:
-  // Signals (invoked from the dispatcher thread)
+  enum class start_status {
+    started,
+    degraded, // One or both notifications failed to register. Periodic scanning fills in.
+    failed,
+  };
 
-  nod::signal<void(iokit_registry_entry_id::value_t, iokit_object_ptr)> service_matched;
-  nod::signal<void(iokit_registry_entry_id::value_t)> service_terminated;
-  nod::signal<void(const std::string&, kern_return)> error_occurred;
+  struct start_result final {
+    start_status status;
+    std::optional<kern_return> setup_error{};
+    std::optional<kern_return> match_registration_error{};
+    std::optional<kern_return> termination_registration_error{};
+  };
 
-  // Methods
+  using start_completion_handler = std::function<void(start_result)>;
+  using stop_completion_handler = std::function<void()>;
+  using shutdown_completion_handler = std::function<void()>;
+  using service_matched_handler = std::function<void(iokit_registry_entry_id::value_t, iokit_object_ptr)>;
+  using service_terminated_handler = std::function<void(iokit_registry_entry_id::value_t)>;
+  using error_handler = std::function<void(const std::string&, kern_return)>;
+
+  // Subscription handlers run on the dispatcher. If a handler destroys
+  // the monitor, that handler can finish and later handlers are skipped.
+  // Stored subscription and completion handlers are destroyed asynchronously
+  // on a background queue when their last reference is released.
+  nod::connection connect_service_matched(service_matched_handler handler);
+  nod::connection connect_service_terminated(service_terminated_handler handler);
+  nod::connection connect_error_occurred(error_handler handler);
 
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 
@@ -42,10 +64,31 @@ public:
                         pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
                         CFDictionaryRef _Nonnull matching_dictionary);
 
+  // Destruction disables delivery and schedules native cleanup without
+  // waiting for it. Use async_shutdown before stopping the injected workers
+  // when captured resources must be released first.
   ~iokit_service_monitor();
 
-  void async_start();
-  void async_stop();
+  // Completion handlers run on the dispatcher. Keep both worker threads
+  // running through completion. Pending handlers are discarded if the monitor
+  // is destroyed or the dispatcher becomes unavailable.
+  //
+  // Start completes after attempting registration and delivering the initial
+  // registration notifications. The first periodic scan can run later.
+  void async_start(start_completion_handler completion = {});
+
+  // Stop completes after unregistering native notifications and delivering or
+  // invalidating queued notifications from that session.
+  void async_stop(stop_completion_handler completion = {});
+
+  // Permanently stop monitoring and disconnect subscriptions. Complete on the
+  // dispatcher after native cleanup and destruction of subscription and
+  // start/stop handlers. Further shutdown handlers observe the same completion.
+  //
+  // Keep the monitor, dispatcher, and run loop alive until completion. Do not
+  // synchronously wait for shutdown on either worker or in a capture destructor.
+  // Shutdown handlers themselves are outside this release barrier.
+  void async_shutdown(shutdown_completion_handler completion = {});
 
 private:
   struct dispatcher_state;

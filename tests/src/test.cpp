@@ -1,4 +1,5 @@
 #include <boost/ut.hpp>
+#include <future>
 #include <pqrs/osx/iokit_service_monitor.hpp>
 
 int main() {
@@ -9,9 +10,6 @@ int main() {
     auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source);
     auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>();
-
-    auto object_id = pqrs::dispatcher::make_new_object_id();
-    dispatcher->attach(object_id);
 
     for (int i = 0; i < 10000; ++i) {
       if (i % 100 == 0) {
@@ -27,48 +25,26 @@ int main() {
 
       CFRelease(matching_dictionary);
 
-      monitor->service_matched.connect([](auto&& registry_entry_id, auto&& service_ptr) {
+      monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
         // std::cout << "d" << std::flush;
       });
 
-      monitor->service_terminated.connect([](auto&& registry_entry_id) {
+      monitor->connect_service_terminated([](auto&& registry_entry_id) {
         // std::cout << "r" << std::flush;
       });
 
-      monitor->async_start();
+      using service_monitor = pqrs::osx::iokit_service_monitor;
+      std::promise<service_monitor::start_result> started;
+      monitor->async_start([&](auto result) { started.set_value(result); });
+      auto start_result = started.get_future().get();
+      expect((start_result.status == service_monitor::start_status::failed) == start_result.setup_error.has_value());
 
-      // wait until iokit_service_monitor is started.
-      {
-        auto wait = pqrs::make_thread_wait();
-
-        dispatcher->enqueue(
-            object_id,
-            [wait] {
-              wait->notify();
-            });
-
-        wait->wait_notice();
-      }
-
-      monitor = nullptr;
-
-      // wait until iokit_service_monitor is stopped.
-      {
-        auto wait = pqrs::make_thread_wait();
-
-        dispatcher->enqueue(
-            object_id,
-            [wait] {
-              wait->notify();
-            });
-
-        wait->wait_notice();
-      }
+      std::promise<void> stopped;
+      monitor->async_stop([&] { stopped.set_value(); });
+      stopped.get_future().get();
     }
 
     std::cout << std::endl;
-
-    dispatcher->detach(object_id);
 
     run_loop_thread->terminate();
     run_loop_thread = nullptr;

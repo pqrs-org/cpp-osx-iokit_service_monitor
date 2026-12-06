@@ -4,8 +4,12 @@
 // Distributed under the Boost Software License, Version 1.0.
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
+#include <cstdint>
+#include <cstdlib>
+#include <map>
+
 namespace pqrs::osx {
-struct iokit_service_monitor::run_loop_state final {
+struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_this<run_loop_state> {
   run_loop_state(pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
                  CFDictionaryRef _Nonnull matching_dictionary,
                  pqrs::not_null_shared_ptr_t<dispatcher_state> dispatcher_state)
@@ -15,8 +19,13 @@ struct iokit_service_monitor::run_loop_state final {
   }
 
   // This method is executed in run_loop_thread_.
-  void start() {
+  void start(const std::shared_ptr<start_completion_handler>& completion) {
     if (!dispatcher_state_->active_.load()) {
+      return;
+    }
+
+    if (!dispatcher_state_->available()) {
+      dispose();
       return;
     }
 
@@ -26,6 +35,7 @@ struct iokit_service_monitor::run_loop_state final {
         dispatcher_state_->post([](dispatcher_state& output) {
           output.report_error("IONotificationPortCreate is failed.", kIOReturnError);
         });
+        finish_start({start_status::failed, kIOReturnError}, completion);
         return;
       }
 
@@ -38,9 +48,12 @@ struct iokit_service_monitor::run_loop_state final {
         dispatcher_state_->post([](dispatcher_state& output) {
           output.report_error("IONotificationPortGetRunLoopSource is failed.", kIOReturnError);
         });
+        finish_start({start_status::failed, kIOReturnError}, completion);
         return;
       }
     }
+
+    start_result result{start_status::started};
 
     // kIOMatchedNotification
 
@@ -58,6 +71,8 @@ struct iokit_service_monitor::run_loop_state final {
         matched_notification_ = adopt_iokit_iterator(it);
         matched_callback(make_services(matched_notification_));
       } else {
+        result.status = start_status::degraded;
+        result.match_registration_error = r;
         dispatcher_state_->post([r](dispatcher_state& output) {
           output.report_error("IOServiceAddMatchingNotification is failed.", r);
         });
@@ -80,27 +95,38 @@ struct iokit_service_monitor::run_loop_state final {
         terminated_notification_ = adopt_iokit_iterator(it);
         terminated_callback(make_services(terminated_notification_));
       } else {
+        result.status = start_status::degraded;
+        result.termination_registration_error = r;
         dispatcher_state_->post([r](dispatcher_state& output) {
           output.report_error("IOServiceAddMatchingNotification is failed.", r);
         });
       }
     }
 
-    dispatcher_state_->post([](dispatcher_state& output) {
-      output.start_scan_timer();
-    });
+    finish_start(result, completion);
   }
 
   // This method is executed in run_loop_thread_.
-  void stop() {
+  void stop(const std::shared_ptr<stop_completion_handler>& completion) {
     if (!dispatcher_state_->active_.load()) {
       return;
     }
 
     stop_notifications();
-    dispatcher_state_->post([](dispatcher_state& output) {
-      output.stop();
-    });
+    complete_after_dispatch(
+        [](dispatcher_state& output) { output.stop(); },
+        completion ? std::function<void()>([completion] { (*completion)(); }) : std::function<void()>{});
+  }
+
+  void dispose() {
+    stop_notifications();
+    stop_watching_completions();
+    pending_completions_.clear();
+  }
+
+  void shutdown() {
+    dispose();
+    dispatcher_state_->finish_shutdown();
   }
 
   // This method is executed in run_loop_thread_.
@@ -115,6 +141,88 @@ struct iokit_service_monitor::run_loop_state final {
 
       IONotificationPortDestroy(notification_port_);
       notification_port_ = nullptr;
+    }
+  }
+
+private:
+  void finish_start(start_result result, const std::shared_ptr<start_completion_handler>& completion) {
+    complete_after_dispatch(
+        [status = result.status](dispatcher_state& output) {
+          if (status != start_status::failed) {
+            output.start_scan_timer();
+          }
+        },
+        completion ? std::function<void()>([completion, result] { (*completion)(result); }) : std::function<void()>{});
+  }
+
+  template <typename Task>
+  void complete_after_dispatch(Task task, std::function<void()> completion) {
+    if (!completion) {
+      if (!dispatcher_state_->post(std::move(task))) {
+        dispose();
+      }
+      return;
+    }
+
+    const auto id = ++last_request_id_;
+    auto pending = std::make_shared<std::function<void()>>(std::move(completion));
+    pending_completions_.emplace(id, pending);
+    // The dispatcher can retain queued work after termination. Its task
+    // references the user's completion weakly so cleanup can release it.
+    if (!dispatcher_state_->post([weak = weak_from_this(), weak_completion = std::weak_ptr(pending), id, task = std::move(task)](dispatcher_state& output) {
+          task(output);
+          if (auto completion = weak_completion.lock()) {
+            // The handler can trigger shutdown. Queue bookkeeping first.
+            if (auto self = weak.lock()) {
+              self->run_loop_thread_->enqueue(^{
+                if (auto self = weak.lock()) {
+                  self->remove_completion(id);
+                }
+              });
+            }
+            if (output.active_.load()) {
+              (*completion)();
+            }
+          }
+        })) {
+      dispose();
+      return;
+    }
+
+    if (!completion_watch_timer_) {
+      watch_completions();
+    }
+  }
+
+  void remove_completion(uint64_t id) {
+    pending_completions_.erase(id);
+    if (pending_completions_.empty()) {
+      stop_watching_completions();
+    }
+  }
+
+  void watch_completions() {
+    // A dispatcher may terminate after accepting work and keep its queue
+    // alive. Check liveness on the run loop until requests are acknowledged.
+    constexpr CFTimeInterval interval = 0.1;
+    auto weak = weak_from_this();
+    completion_watch_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
+        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + interval, interval, 0, 0,
+        ^(CFRunLoopTimerRef) {
+          if (auto self = weak.lock(); self && !self->dispatcher_state_->available()) {
+            self->dispose();
+          }
+        }));
+    if (!completion_watch_timer_) {
+      std::abort();
+    }
+    CFRunLoopAddTimer(run_loop_thread_->get_run_loop(), *completion_watch_timer_, kCFRunLoopCommonModes);
+  }
+
+  void stop_watching_completions() {
+    if (completion_watch_timer_) {
+      CFRunLoopTimerInvalidate(*completion_watch_timer_);
+      completion_watch_timer_ = nullptr;
     }
   }
 
@@ -156,13 +264,19 @@ struct iokit_service_monitor::run_loop_state final {
     }
   }
 
+public:
   pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread_;
+
+private:
   cf::cf_ptr<CFDictionaryRef> matching_dictionary_;
   pqrs::not_null_shared_ptr_t<dispatcher_state> dispatcher_state_;
 
   IONotificationPortRef _Nullable notification_port_{nullptr};
   iokit_iterator matched_notification_;
   iokit_iterator terminated_notification_;
+  uint64_t last_request_id_{0};
+  std::map<uint64_t, std::shared_ptr<std::function<void()>>> pending_completions_;
+  cf::cf_ptr<CFRunLoopTimerRef> completion_watch_timer_;
 };
 
 inline std::vector<iokit_registry_entry> iokit_service_monitor::make_services(const iokit_iterator& iterator) {
