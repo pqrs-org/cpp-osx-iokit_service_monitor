@@ -29,6 +29,7 @@ public:
     started,
     degraded, // One or both notifications failed to register. Periodic scanning fills in.
     failed,
+    cancelled,
   };
 
   struct start_result final {
@@ -38,8 +39,13 @@ public:
     std::optional<kern_return> termination_registration_error{};
   };
 
+  enum class stop_status {
+    stopped,
+    cancelled,
+  };
+
   using start_completion_handler = std::function<void(start_result)>;
-  using stop_completion_handler = std::function<void()>;
+  using stop_completion_handler = std::function<void(stop_status)>;
   using shutdown_completion_handler = std::function<void()>;
   using service_matched_handler = std::function<void(iokit_registry_entry_id::value_t, iokit_object_ptr)>;
   using service_terminated_handler = std::function<void(iokit_registry_entry_id::value_t)>;
@@ -65,20 +71,25 @@ public:
                         CFDictionaryRef _Nonnull matching_dictionary);
 
   // Destruction disables delivery and schedules native cleanup without
-  // waiting for it. Use async_shutdown before stopping the injected workers
-  // when captured resources must be released first.
+  // waiting for it. Before stopping either injected worker, complete
+  // async_shutdown while the monitor and both workers are still alive.
+  // This ordering also applies after async_stop, even without subscriptions
+  // or completion handlers.
   ~iokit_service_monitor();
 
   // Completion handlers run on the dispatcher. Keep both worker threads
-  // running through completion. Pending handlers are discarded if the monitor
-  // is destroyed or the dispatcher becomes unavailable.
+  // running through completion. Shutdown cancels accepted start/stop requests
+  // whose completion has not begun delivery and reports cancelled on the
+  // dispatcher. Requests submitted after shutdown begins are ignored.
+  // Pending handlers are discarded if the monitor is destroyed or the
+  // dispatcher becomes unavailable.
   //
-  // Start completes after attempting registration and delivering the initial
-  // registration notifications. The first periodic scan can run later.
+  // A non-cancelled start result follows registration attempts and delivery
+  // of initial registration notifications. The first periodic scan can run later.
   void async_start(start_completion_handler completion = {});
 
-  // Stop completes after unregistering native notifications and delivering or
-  // invalidating queued notifications from that session.
+  // A stopped result follows native notification unregistration and delivery
+  // or invalidation of queued notifications from that session.
   void async_stop(stop_completion_handler completion = {});
 
   // Permanently stop monitoring and disconnect subscriptions. Complete on the

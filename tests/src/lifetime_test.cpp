@@ -187,9 +187,9 @@ int main() {
       return wait(started.get_future());
     };
     auto stop = [&] {
-      std::promise<void> stopped;
-      m->async_stop([&] { stopped.set_value(); });
-      wait(stopped.get_future());
+      std::promise<monitor::stop_status> stopped;
+      m->async_stop([&](auto status) { stopped.set_value(status); });
+      expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     };
 
     fail_notification_port = true;
@@ -230,7 +230,7 @@ int main() {
     auto start_status = monitor::start_status::failed;
     bool stop_on_dispatcher = false;
     unsigned int ports_destroyed_before_stop = 0;
-    std::promise<void> stopped;
+    std::promise<monitor::stop_status> stopped;
     auto object_id = pqrs::dispatcher::make_new_object_id();
     f.dispatcher->attach(object_id);
     f.dispatcher->enqueue(object_id, [&] {
@@ -239,15 +239,15 @@ int main() {
         started_after_match = matched_on_dispatcher;
         start_status = result.status;
 
-        m->async_stop([&] {
+        m->async_stop([&](auto status) {
           stop_on_dispatcher = f.dispatcher->dispatcher_thread();
           ports_destroyed_before_stop = notification_ports_destroyed;
-          stopped.set_value();
+          stopped.set_value(status);
         });
       });
     });
 
-    wait(stopped.get_future());
+    expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     f.dispatcher->detach(object_id);
     expect(start_status == monitor::start_status::started);
     expect(start_on_dispatcher);
@@ -263,12 +263,12 @@ int main() {
     m->async_start([&](auto result) { started.set_value(result); });
     expect(wait(started.get_future()).status == monitor::start_status::started);
 
-    std::promise<void> stopped;
-    m->async_stop([&] {
+    std::promise<monitor::stop_status> stopped;
+    m->async_stop([&](auto status) {
       watch_run_loop_enqueues = true;
-      stopped.set_value();
+      stopped.set_value(status);
     });
-    wait(stopped.get_future());
+    expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     f.with_dispatcher_paused([] {});
     f.sync_run_loop();
     expect(run_loop_enqueues_after_stop.load() == 0_u);
@@ -282,16 +282,16 @@ int main() {
     expect(wait(started.get_future()).status == monitor::start_status::started);
 
     bool on_dispatcher = false;
-    std::promise<void> stopped;
-    m->async_stop([&] {
+    std::promise<monitor::stop_status> stopped;
+    m->async_stop([&](auto status) {
       on_dispatcher = f.dispatcher->dispatcher_thread();
       m.reset();
       // Let disposal run before the stop handler returns.
       f.sync_run_loop();
-      stopped.set_value();
+      stopped.set_value(status);
     });
 
-    wait(stopped.get_future());
+    expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     expect(on_dispatcher);
     expect(m == nullptr);
     expect(notification_ports_destroyed == 1_u);
@@ -317,7 +317,7 @@ int main() {
       signal->set_value();
     });
     m->async_start([&, capture](auto) { ++callbacks; });
-    m->async_stop([&, capture] { ++callbacks; });
+    m->async_stop([&, capture](auto) { ++callbacks; });
     m->async_start([&, capture](auto) { ++callbacks; });
     capture.reset();
     f.sync_run_loop();
@@ -347,7 +347,7 @@ int main() {
     });
     f.with_dispatcher_paused([&] {
       m->async_start([&, capture](auto) { ++callbacks; });
-      m->async_stop([&, capture] { ++callbacks; });
+      m->async_stop([&, capture](auto) { ++callbacks; });
       capture.reset();
       f.sync_run_loop();
       m.reset();
@@ -397,7 +397,7 @@ int main() {
       if (subscription) {
         m->connect_service_matched([owner](auto, auto) {});
       } else {
-        m->async_stop([owner] {});
+        m->async_stop([owner](auto) {});
       }
       owner.reset();
       f.sync_run_loop();
@@ -409,6 +409,64 @@ int main() {
       release.set_value();
       wait(returned.get_future());
       wait(std::move(detached));
+    }
+  };
+
+  "shutdown cancels accepted start and stop requests once on the dispatcher"_test = [] {
+    for (bool pause_run_loop : {false, true}) {
+      fixture f(0, 0);
+      auto m = f.make_monitor();
+      std::vector<monitor::start_result> starts;
+      std::vector<monitor::stop_status> stops;
+      bool start_on_dispatcher = false;
+      bool stop_on_dispatcher = false;
+      size_t results_at_shutdown = 0;
+      std::promise<void> shutdown;
+      std::promise<void> release_run_loop;
+
+      f.with_dispatcher_paused([&] {
+        if (pause_run_loop) {
+          auto gate = std::make_shared<std::future<void>>(release_run_loop.get_future());
+          f.run_loop->enqueue(^{ gate->wait(); });
+        }
+
+        m->async_start([&](auto result) {
+          start_on_dispatcher = f.dispatcher->dispatcher_thread();
+          starts.push_back(result);
+        });
+        m->async_stop([&](auto status) {
+          stop_on_dispatcher = f.dispatcher->dispatcher_thread();
+          stops.push_back(status);
+        });
+        m->async_stop();
+        if (!pause_run_loop) {
+          f.sync_run_loop();
+        }
+
+        m->async_shutdown([&] {
+          results_at_shutdown = starts.size() + stops.size();
+          shutdown.set_value();
+        });
+        if (pause_run_loop) {
+          release_run_loop.set_value();
+        }
+        f.sync_run_loop();
+      });
+
+      wait(shutdown.get_future());
+      expect(start_on_dispatcher);
+      expect(stop_on_dispatcher);
+      expect(results_at_shutdown == 2_u);
+      if (expect(starts.size() == 1_u)) {
+        expect(starts.front().status == monitor::start_status::cancelled);
+        expect(!starts.front().setup_error && !starts.front().match_registration_error &&
+               !starts.front().termination_registration_error);
+      }
+      if (expect(stops.size() == 1_u)) {
+        expect(stops.front() == monitor::stop_status::cancelled);
+      }
+      expect(notification_registrations == (pause_run_loop ? 0U : 2U));
+      expect(notification_ports_destroyed == (pause_run_loop ? 0U : 1U));
     }
   };
 
@@ -450,7 +508,7 @@ int main() {
     });
 
     auto connection = m->connect_service_matched([capture](auto, auto) {});
-    std::atomic<bool> stop_called{false};
+    std::optional<monitor::stop_status> stop_result;
     std::promise<void> shutdown;
     auto completed = shutdown.get_future();
     bool completed_on_dispatcher = false;
@@ -460,7 +518,7 @@ int main() {
     f.with_dispatcher_paused([&] {
       m->async_start();
       f.sync_run_loop();
-      m->async_stop([&, capture] { stop_called = true; });
+      m->async_stop([&, capture](auto status) { stop_result = status; });
       capture.reset();
       m->async_shutdown([&] {
         completed_on_dispatcher = f.dispatcher->dispatcher_thread();
@@ -478,7 +536,7 @@ int main() {
     expect(completed_on_dispatcher);
     expect(released_before_completion);
     expect(ports_destroyed_at_completion == 1_u);
-    expect(!stop_called.load());
+    expect(stop_result && *stop_result == monitor::stop_status::cancelled);
     expect(!connection.connected());
     f.dispatcher->detach(dispatcher_barrier);
   };
@@ -514,7 +572,7 @@ int main() {
     expect(completion_kept_capture);
     expect(!m->connect_service_matched(match_handler).connected());
     m->async_start([&](auto) { ++late_matches; });
-    m->async_stop([&] { ++late_matches; });
+    m->async_stop([&](auto) { ++late_matches; });
     f.sync_run_loop();
     f.with_dispatcher_paused([] {});
     expect(notification_registrations == 0_u);
@@ -522,16 +580,23 @@ int main() {
     f.dispatcher->detach(object_id);
   };
 
-  "a shut down monitor can be destroyed after its workers terminate"_test = [] {
+  "a stopped monitor can shut down before its workers terminate"_test = [] {
     std::weak_ptr<pqrs::cf::run_loop_thread> run_loop;
     {
       fixture f(0, 0);
       run_loop = f.run_loop;
       auto m = f.make_monitor();
+      std::promise<monitor::start_result> started;
+      m->async_start([&](auto result) { started.set_value(result); });
+      expect(wait(started.get_future()).status == monitor::start_status::started);
+      std::promise<monitor::stop_status> stopped;
+      m->async_stop([&](auto status) { stopped.set_value(status); });
+      expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
+      expect(notification_ports_destroyed == 1_u);
+
       std::promise<void> shutdown;
       m->async_shutdown([&] { shutdown.set_value(); });
       wait(shutdown.get_future());
-
       f.run_loop->terminate();
       f.dispatcher->terminate();
       m.reset();

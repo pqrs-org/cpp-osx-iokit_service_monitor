@@ -39,9 +39,9 @@ int main() {
       auto start_result = started.get_future().get();
       expect((start_result.status == service_monitor::start_status::failed) == start_result.setup_error.has_value());
 
-      std::promise<void> stopped;
-      monitor->async_stop([&] { stopped.set_value(); });
-      stopped.get_future().get();
+      std::promise<service_monitor::stop_status> stopped;
+      monitor->async_stop([&](auto status) { stopped.set_value(status); });
+      expect(stopped.get_future().get() == service_monitor::stop_status::stopped);
     }
 
     std::cout << std::endl;

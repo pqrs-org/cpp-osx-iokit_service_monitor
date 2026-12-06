@@ -103,11 +103,25 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
 
   template <typename Function>
   bool post(Function function) {
-    return active_.load() && enqueue_to_dispatcher([weak = weak_from_this(), function = std::move(function)] {
-             if (auto self = weak.lock(); self && self->active_.load()) {
-               function(*self);
+    return active_.load() && post_request([function = std::move(function)](dispatcher_state& output) {
+             if (output.active_.load()) {
+               function(output);
              }
            });
+  }
+
+  // Accepted requests still need to deliver cancellation during shutdown.
+  template <typename Function>
+  bool post_request(Function function) {
+    return !abandoned() && enqueue_to_dispatcher([weak = weak_from_this(), function = std::move(function)] {
+      if (auto self = weak.lock(); self && !self->abandoned()) {
+        function(*self);
+      }
+    });
+  }
+
+  [[nodiscard]] bool abandoned() const noexcept {
+    return abandoned_.load();
   }
 
   void start_scan_timer() {

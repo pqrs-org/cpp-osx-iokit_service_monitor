@@ -21,6 +21,7 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
   // This method is executed in run_loop_thread_.
   void start(const std::shared_ptr<start_completion_handler>& completion) {
     if (!dispatcher_state_->active_.load()) {
+      finish_start({start_status::cancelled}, completion);
       return;
     }
 
@@ -108,14 +109,16 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
 
   // This method is executed in run_loop_thread_.
   void stop(const std::shared_ptr<stop_completion_handler>& completion) {
-    if (!dispatcher_state_->active_.load()) {
-      return;
+    if (dispatcher_state_->active_.load()) {
+      stop_notifications();
     }
 
-    stop_notifications();
     complete_after_dispatch(
         [](dispatcher_state& output) { output.stop(); },
-        completion ? std::function<void()>([completion] { (*completion)(); }) : std::function<void()>{});
+        completion ? request_completion([completion](completion_status status) {
+          (*completion)(status == completion_status::cancelled ? stop_status::cancelled : stop_status::stopped);
+        })
+                   : request_completion{});
   }
 
   void dispose() {
@@ -125,7 +128,8 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
   }
 
   void shutdown() {
-    dispose();
+    stop_notifications();
+    // Keep posted completions alive until the dispatcher delivers cancellation.
     dispatcher_state_->finish_shutdown();
   }
 
@@ -145,32 +149,44 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
   }
 
 private:
+  enum class completion_status {
+    completed,
+    cancelled,
+  };
+
+  using request_completion = std::function<void(completion_status)>;
+
   void finish_start(start_result result, const std::shared_ptr<start_completion_handler>& completion) {
     complete_after_dispatch(
         [status = result.status](dispatcher_state& output) {
-          if (status != start_status::failed) {
+          if (status == start_status::started || status == start_status::degraded) {
             output.start_scan_timer();
           }
         },
-        completion ? std::function<void()>([completion, result] { (*completion)(result); }) : std::function<void()>{});
+        completion ? request_completion([completion, result](completion_status status) {
+          (*completion)(status == completion_status::cancelled ? start_result{start_status::cancelled} : result);
+        })
+                   : request_completion{});
   }
 
   template <typename Task>
-  void complete_after_dispatch(Task task, std::function<void()> completion) {
+  void complete_after_dispatch(Task task, request_completion completion) {
     if (!completion) {
-      if (!dispatcher_state_->post(std::move(task))) {
+      if (!dispatcher_state_->post(std::move(task)) && dispatcher_state_->active_.load()) {
         dispose();
       }
       return;
     }
 
     const auto id = ++last_request_id_;
-    auto pending = std::make_shared<std::function<void()>>(std::move(completion));
+    auto pending = std::make_shared<request_completion>(std::move(completion));
     pending_completions_.emplace(id, pending);
     // The dispatcher can retain queued work after termination. Its task
     // references the user's completion weakly so cleanup can release it.
-    if (!dispatcher_state_->post([weak = weak_from_this(), weak_completion = std::weak_ptr(pending), id, task = std::move(task)](dispatcher_state& output) {
-          task(output);
+    if (!dispatcher_state_->post_request([weak = weak_from_this(), weak_completion = std::weak_ptr(pending), id, task = std::move(task)](dispatcher_state& output) {
+          if (output.active_.load()) {
+            task(output);
+          }
           if (auto completion = weak_completion.lock()) {
             // The handler can trigger shutdown. Queue bookkeeping first.
             if (auto self = weak.lock()) {
@@ -180,8 +196,9 @@ private:
                 }
               });
             }
-            if (output.active_.load()) {
-              (*completion)();
+            const auto status = output.active_.load() ? completion_status::completed : completion_status::cancelled;
+            if (!output.abandoned()) {
+              (*completion)(status);
             }
           }
         })) {
@@ -275,7 +292,7 @@ private:
   iokit_iterator matched_notification_;
   iokit_iterator terminated_notification_;
   uint64_t last_request_id_{0};
-  std::map<uint64_t, std::shared_ptr<std::function<void()>>> pending_completions_;
+  std::map<uint64_t, std::shared_ptr<request_completion>> pending_completions_;
   cf::cf_ptr<CFRunLoopTimerRef> completion_watch_timer_;
 };
 
