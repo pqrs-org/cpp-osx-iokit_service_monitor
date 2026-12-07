@@ -1,5 +1,6 @@
 #include <CoreFoundation/CFRunLoop.h>
 #include <IOKit/IOKitLib.h>
+#include <algorithm>
 #include <atomic>
 #include <boost/ut.hpp>
 #include <cstdlib>
@@ -317,6 +318,102 @@ int main() {
     std::promise<void> shutdown;
     m->async_shutdown([&] { shutdown.set_value(); });
     wait(shutdown.get_future());
+  };
+
+  "throwing subscribers leave notifications deliverable to later subscribers"_test = [] {
+    std::vector<std::string> exceptions;
+    fixture f(0, 2, [&](const auto& task) {
+      try {
+        task();
+      } catch (const std::runtime_error& e) {
+        exceptions.emplace_back(e.what());
+      }
+    });
+    match_registration_error = kIOReturnUnsupported;
+
+    auto m = f.make_monitor();
+    auto throwing = m->connect({
+        .service_matched = [](auto, auto) { throw std::runtime_error("match handler failed"); },
+        .service_terminated = [](auto) { throw std::runtime_error("termination handler failed"); },
+        .error_occurred = [](const auto&, auto) { throw std::runtime_error("error handler failed"); },
+    });
+
+    using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
+    std::vector<registry_id> matches;
+    std::vector<registry_id> terminations;
+    unsigned int errors = 0;
+    auto observer = m->connect({
+        .service_matched = [&](auto id, auto) { matches.push_back(id); },
+        .service_terminated = [&](auto id) { terminations.push_back(id); },
+        .error_occurred = [&](const auto&, auto) { ++errors; },
+    });
+
+    std::promise<monitor::start_result> started;
+    f.with_dispatcher_paused([&] {
+      m->async_start([&](auto result) { started.set_value(result); });
+      f.sync_run_loop();
+    });
+    expect(wait(started.get_future()).status == monitor::start_status::degraded);
+    expect(errors == 1_u);
+    expect(matches == std::vector{registry_id(102), registry_id(101)});
+
+    f.with_dispatcher_paused([&] {
+      f.clock->set_now(f.clock->now() + 3s);
+    });
+    expect(scans == 2_u);
+    expect(matches == std::vector{registry_id(102), registry_id(101)});
+
+    f.with_dispatcher_paused([&] {
+      scanned_services = 0;
+      f.clock->set_now(f.clock->now() + 3s);
+    });
+    std::ranges::sort(terminations);
+    expect(terminations == std::vector{registry_id(101), registry_id(102)});
+    expect(exceptions == std::vector<std::string>{"error handler failed", "match handler failed", "termination handler failed"});
+
+    std::promise<void> shutdown;
+    m->async_shutdown([&] { shutdown.set_value(); });
+    wait(shutdown.get_future());
+  };
+
+  "a throwing start completion preserves the earlier notification exception"_test = [] {
+    for (bool destroy_in_completion : {false, true}) {
+      std::vector<std::string> exceptions;
+      fixture f(0, 1, [&](const auto& task) {
+        try {
+          task();
+        } catch (const std::runtime_error& e) {
+          exceptions.emplace_back(e.what());
+        }
+      });
+      match_registration_error = kIOReturnUnsupported;
+      auto m = f.make_monitor();
+      auto subscription = m->connect({
+          .service_matched = [](auto, auto) { throw std::runtime_error("match handler failed"); },
+      });
+
+      std::promise<monitor::start_result> started;
+      f.with_dispatcher_paused([&] {
+        m->async_start([&](auto result) {
+          started.set_value(result);
+          if (destroy_in_completion) {
+            m.reset();
+          }
+          throw std::runtime_error("start completion failed");
+        });
+        f.sync_run_loop();
+      });
+      expect(wait(started.get_future()).status == monitor::start_status::degraded);
+      expect(exceptions == std::vector<std::string>{"match handler failed", "start completion failed"});
+
+      if (m) {
+        std::promise<void> shutdown;
+        m->async_shutdown([&] { shutdown.set_value(); });
+        wait(shutdown.get_future());
+      } else {
+        f.sync_run_loop();
+      }
+    }
   };
 
   "shutdown from an initial fallback match cancels start"_test = [] {

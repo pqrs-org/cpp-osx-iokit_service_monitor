@@ -72,6 +72,8 @@ public:
 
   // Subscription handlers run on the dispatcher. If a handler destroys
   // the monitor, that handler can finish and later handlers are skipped.
+  // If handlers throw, delivery continues and the first exception is rethrown
+  // on the dispatcher after delivery of the notification or the current scan.
   // Once stored, subscription and completion handlers are destroyed on a
   // background queue when their last reference is released. This includes
   // handlers rejected because shutdown has already begun.

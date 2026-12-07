@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <dispatch/dispatch.h>
+#include <exception>
 #include <mutex>
 #include <pqrs/signal_slot/signal.hpp>
 #include <unordered_map>
@@ -49,9 +50,15 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
       return {};
     }
 
-    return notifications_->connect([weak = weak_from_this(), callbacks = retain_handler(stored)](const notification& event) {
+    return notifications_->connect([weak = weak_from_this(), callbacks = retain_handler(stored)](const notification& event, std::exception_ptr& first_error) {
       if (auto self = weak.lock(); self && self->active_.load()) {
-        std::visit([&](const auto& payload) { payload.deliver(*callbacks); }, event);
+        try {
+          std::visit([&](const auto& payload) { payload.deliver(*callbacks); }, event);
+        } catch (...) {
+          if (!first_error) {
+            first_error = std::current_exception();
+          }
+        }
       }
     });
   }
@@ -160,20 +167,30 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   }
 
   void invoke_service_matched(iokit_registry_entry_id::value_t registry_entry_id,
-                              iokit_registry_entry service) {
+                              iokit_registry_entry service,
+                              std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     if (consecutive_scan_misses_.insert_or_assign(registry_entry_id, 0).second) {
-      (*notifications_)(matched_event{registry_entry_id, service.get()});
+      deliver_notification(matched_event{registry_entry_id, service.get()}, scan_callback_error);
     }
   }
 
-  void invoke_service_terminated(iokit_registry_entry_id::value_t registry_entry_id) {
+  void invoke_service_terminated(iokit_registry_entry_id::value_t registry_entry_id,
+                                 std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     if (consecutive_scan_misses_.erase(registry_entry_id)) {
-      (*notifications_)(terminated_event{registry_entry_id});
+      deliver_notification(terminated_event{registry_entry_id}, scan_callback_error);
     }
   }
 
   void report_error(const std::string& message, kern_return result) {
-    (*notifications_)(error_event{message, result});
+    deliver_notification(error_event{message, result});
+  }
+
+  void post_callback_exception(std::exception_ptr error) {
+    // The completion can destroy the monitor. Keep the dispatcher client
+    // attached until this exception has been delivered.
+    enqueue_to_dispatcher([self = shared_from_this(), error = std::move(error)] {
+      std::rethrow_exception(error);
+    });
   }
 
   std::atomic<bool> active_{true};
@@ -213,6 +230,14 @@ private:
   };
 
   using notification = std::variant<matched_event, terminated_event, error_event>;
+
+  void deliver_notification(const notification& event, std::exception_ptr* _Nullable scan_callback_error = nullptr) {
+    std::exception_ptr first_error;
+    (*notifications_)(event, scan_callback_error ? *scan_callback_error : first_error);
+    if (first_error) {
+      std::rethrow_exception(first_error);
+    }
+  }
 
   template <typename Handler>
   struct stored_handler final {
@@ -289,6 +314,7 @@ private:
     auto services = make_services(adopt_iokit_iterator(it));
     std::unordered_set<iokit_registry_entry_id::value_t> current_registry_entry_ids;
     current_registry_entry_ids.reserve(services.size());
+    std::exception_ptr first_callback_error;
 
     for (const auto& service : services) {
       uint64_t raw_id;
@@ -302,28 +328,34 @@ private:
 
       auto id = iokit_registry_entry_id::value_t(raw_id);
       current_registry_entry_ids.insert(id);
-      invoke_service_matched(id, service);
-      if (!active_.load()) {
-        return;
-      }
-    }
-
-    // When some IDs could not be read, an absent ID may be among them.
-    // Repeated misses also recover dropped terminations if scans stay incomplete.
-    constexpr unsigned int max_consecutive_scan_misses = 3;
-    std::vector<iokit_registry_entry_id::value_t> terminated_registry_entry_ids;
-    for (auto& [id, misses] : consecutive_scan_misses_) {
-      if (!current_registry_entry_ids.contains(id) &&
-          (!scan_error || ++misses >= max_consecutive_scan_misses)) {
-        terminated_registry_entry_ids.push_back(id);
-      }
-    }
-
-    for (const auto terminated_registry_entry_id : terminated_registry_entry_ids) {
-      invoke_service_terminated(terminated_registry_entry_id);
+      invoke_service_matched(id, service, &first_callback_error);
       if (!active_.load()) {
         break;
       }
+    }
+
+    if (active_.load()) {
+      // When some IDs could not be read, an absent ID may be among them.
+      // Repeated misses also recover dropped terminations if scans stay incomplete.
+      constexpr unsigned int max_consecutive_scan_misses = 3;
+      std::vector<iokit_registry_entry_id::value_t> terminated_registry_entry_ids;
+      for (auto& [id, misses] : consecutive_scan_misses_) {
+        if (!current_registry_entry_ids.contains(id) &&
+            (!scan_error || ++misses >= max_consecutive_scan_misses)) {
+          terminated_registry_entry_ids.push_back(id);
+        }
+      }
+
+      for (const auto terminated_registry_entry_id : terminated_registry_entry_ids) {
+        invoke_service_terminated(terminated_registry_entry_id, &first_callback_error);
+        if (!active_.load()) {
+          break;
+        }
+      }
+    }
+
+    if (first_callback_error) {
+      std::rethrow_exception(first_callback_error);
     }
   }
 
@@ -333,7 +365,7 @@ private:
   uint64_t scan_generation_{0};
   bool scan_on_next_tick_{true};
 
-  std::optional<signal_slot::signal<void(const notification&)>> notifications_{std::in_place};
+  std::optional<signal_slot::signal<void(const notification&, std::exception_ptr&)>> notifications_{std::in_place};
   std::mutex handlers_mutex_;
   size_t retained_handlers_{0};
   bool shutdown_drained_{false};

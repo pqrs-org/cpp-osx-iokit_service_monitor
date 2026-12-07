@@ -180,7 +180,16 @@ private:
       }
       // Initial matches can trigger shutdown or destroy the monitor.
       if (!output.abandoned()) {
-        (*completion)(output.active_.load() ? result : cancelled);
+        try {
+          (*completion)(output.active_.load() ? result : cancelled);
+        } catch (...) {
+          if (!task_error) {
+            throw;
+          }
+          // Report the completion exception separately so the dispatcher can
+          // also receive the earlier notification exception from this task.
+          output.post_callback_exception(std::current_exception());
+        }
       }
       if (task_error) {
         std::rethrow_exception(task_error);
