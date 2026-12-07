@@ -57,9 +57,9 @@ public:
 
   // Subscription handlers run on the dispatcher. If a handler destroys
   // the monitor, that handler can finish and later handlers are skipped.
-  // Subscription and completion handlers are destroyed asynchronously
-  // on a background queue when their last reference is released. This
-  // includes handlers rejected because shutdown has already begun.
+  // Once stored, subscription and completion handlers are destroyed on a
+  // background queue when their last reference is released. This includes
+  // handlers rejected because shutdown has already begun.
   // Keep the returned handle for as long as notifications are needed.
   // Reset or destroy it outside its callback to disconnect and wait for delivery.
   [[nodiscard]] signal_slot::scoped_connection connect_service_matched(service_matched_handler handler);

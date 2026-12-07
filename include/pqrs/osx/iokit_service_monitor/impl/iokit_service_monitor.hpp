@@ -44,20 +44,20 @@ inline iokit_service_monitor::~iokit_service_monitor() {
 }
 
 inline signal_slot::scoped_connection iokit_service_monitor::connect_service_matched(service_matched_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::service_matched, std::move(handler));
+  return dispatcher_state_->connect(&dispatcher_state::signals::service_matched, handler);
 }
 
 inline signal_slot::scoped_connection iokit_service_monitor::connect_service_terminated(service_terminated_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::service_terminated, std::move(handler));
+  return dispatcher_state_->connect(&dispatcher_state::signals::service_terminated, handler);
 }
 
 inline signal_slot::scoped_connection iokit_service_monitor::connect_error_occurred(error_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::error_occurred, std::move(handler));
+  return dispatcher_state_->connect(&dispatcher_state::signals::error_occurred, handler);
 }
 
 inline void iokit_service_monitor::async_start(start_completion_handler completion) {
   auto state = run_loop_state_;
-  dispatcher_state_->submit(std::move(completion), [state](auto handler) {
+  dispatcher_state_->submit(completion, [state](auto handler) {
     state->run_loop_thread_->enqueue(^{
       state->start(handler);
     });
@@ -66,7 +66,7 @@ inline void iokit_service_monitor::async_start(start_completion_handler completi
 
 inline void iokit_service_monitor::async_stop(stop_completion_handler completion) {
   auto state = run_loop_state_;
-  dispatcher_state_->submit(std::move(completion), [state](auto handler) {
+  dispatcher_state_->submit(completion, [state](auto handler) {
     state->run_loop_thread_->enqueue(^{
       state->stop(handler);
     });
@@ -75,7 +75,7 @@ inline void iokit_service_monitor::async_stop(stop_completion_handler completion
 
 inline void iokit_service_monitor::async_shutdown(shutdown_completion_handler completion) {
   auto state = run_loop_state_;
-  if (dispatcher_state_->begin_shutdown(std::move(completion))) {
+  if (dispatcher_state_->begin_shutdown(completion)) {
     state->run_loop_thread_->enqueue(^{
       state->shutdown();
     });

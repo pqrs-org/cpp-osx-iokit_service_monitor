@@ -44,18 +44,18 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   };
 
   template <typename Signal, typename Handler>
-  signal_slot::scoped_connection connect(Signal signals::* _Nonnull signal, Handler handler) {
+  signal_slot::scoped_connection connect(Signal signals::* _Nonnull signal, Handler& handler) {
     if (!handler) {
       return {};
     }
 
+    auto stored = store_handler(handler);
     std::lock_guard lock(handlers_mutex_);
     if (!active_.load()) {
-      store_handler(std::move(handler));
       return {};
     }
 
-    return (signals_.get()->*signal).connect([weak = weak_from_this(), handler = retain_handler(std::move(handler))](auto&&... args) {
+    return (signals_.get()->*signal).connect([weak = weak_from_this(), handler = retain_handler(stored)](auto&&... args) {
       if (auto self = weak.lock(); self && self->active_.load()) {
         (*handler)(std::forward<decltype(args)>(args)...);
       }
@@ -63,22 +63,22 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   }
 
   template <typename Handler, typename Submit>
-  void submit(Handler handler, Submit submit) {
+  void submit(Handler& handler, Submit submit) {
+    auto stored = handler ? store_handler(handler) : nullptr;
     // Admission and enqueue are ordered with the shutdown request. No new
     // work can be queued on the run loop after native cleanup is requested.
     std::lock_guard lock(handlers_mutex_);
     if (active_.load()) {
-      submit(handler ? retain_handler(std::move(handler)) : nullptr);
-    } else if (handler) {
-      store_handler(std::move(handler));
+      submit(stored ? retain_handler(stored) : nullptr);
     }
   }
 
-  [[nodiscard]] bool begin_shutdown(shutdown_completion_handler completion) {
+  [[nodiscard]] bool begin_shutdown(shutdown_completion_handler& completion) {
+    auto stored = completion ? store_handler(completion) : nullptr;
     std::lock_guard lock(handlers_mutex_);
-    if (completion) {
+    if (stored) {
       // Shutdown completions report retirement of the other handlers.
-      shutdown_completions_.push_back(store_handler(std::move(completion)));
+      shutdown_completions_.push_back(std::move(stored));
     }
     const auto was_active = active_.exchange(false);
     post_shutdown_if_ready();
@@ -190,10 +190,14 @@ private:
     Handler callback;
   };
 
+  // Allocate before taking handlers_mutex_. If allocation fails, the caller
+  // can destroy the handler without holding the monitor lock.
   template <typename Handler>
-  static std::shared_ptr<Handler> store_handler(Handler handler, std::weak_ptr<dispatcher_state> tracker = {}) {
-    auto storage = std::make_unique<stored_handler<Handler>>(std::weak_ptr<dispatcher_state>{}, std::move(handler));
-    auto owner = std::shared_ptr<stored_handler<Handler>>(storage.release(), [](stored_handler<Handler>* value) {
+  static std::shared_ptr<stored_handler<Handler>> store_handler(Handler& handler) {
+    auto storage = std::make_unique<stored_handler<Handler>>();
+    // A std::function move can leave the source holding the target.
+    storage->callback.swap(handler);
+    return std::shared_ptr<stored_handler<Handler>>(storage.release(), [](stored_handler<Handler>* value) {
       // Capture destruction can depend on either worker. Report retirement
       // after the destructor returns, without blocking either worker.
       dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), value, [](void* context) {
@@ -207,17 +211,14 @@ private:
         }
       });
     });
-    // A failed control block allocation calls the deleter before retain_handler can count this handler.
-    owner->tracker = std::move(tracker);
-    return std::shared_ptr<Handler>(owner, &owner->callback);
   }
 
-  // Called with handlers_mutex_ held.
+  // Only handlers admitted under handlers_mutex_ count toward shutdown.
   template <typename Handler>
-  std::shared_ptr<Handler> retain_handler(Handler handler) {
-    auto stored = store_handler(std::move(handler), weak_from_this());
+  std::shared_ptr<Handler> retain_handler(const std::shared_ptr<stored_handler<Handler>>& stored) {
+    stored->tracker = weak_from_this();
     ++retained_handlers_;
-    return stored;
+    return std::shared_ptr<Handler>(stored, &stored->callback);
   }
 
   // Called with handlers_mutex_ held. The task delivers outside the lock.
@@ -232,7 +233,7 @@ private:
           if (self->abandoned_.load()) {
             return;
           }
-          (*completion)();
+          completion->callback();
         }
       }
     });
@@ -310,7 +311,7 @@ private:
   std::mutex handlers_mutex_;
   size_t retained_handlers_{0};
   bool shutdown_drained_{false};
-  std::vector<std::shared_ptr<shutdown_completion_handler>> shutdown_completions_;
+  std::vector<std::shared_ptr<stored_handler<shutdown_completion_handler>>> shutdown_completions_;
   std::atomic<bool> abandoned_{false};
 
   // Construct after potentially throwing members; destruction requires detach.
