@@ -12,7 +12,6 @@ A wrapper class of IOService notifications.
 
 cpp-osx-iokit_service_monitor depends the following classes.
 
-- [Nod](https://github.com/fr00b0/nod)
 - [pqrs::cf::run_loop_thread](https://github.com/pqrs-org/cpp-cf-run_loop_thread)
 - [pqrs::dispatcher](https://github.com/pqrs-org/cpp-dispatcher)
 - [pqrs::gsl](https://github.com/pqrs-org/cpp-gsl)
@@ -21,6 +20,7 @@ cpp-osx-iokit_service_monitor depends the following classes.
 - [pqrs::osx::iokit_registry_entry](https://github.com/pqrs-org/cpp-osx-iokit_registry_entry)
 - [pqrs::osx::iokit_types](https://github.com/pqrs-org/cpp-osx-iokit_types)
 - [pqrs::osx::kern_return](https://github.com/pqrs-org/cpp-osx-kern_return)
+- [pqrs::signal_slot](https://github.com/pqrs-org/cpp-signal_slot)
 - [type_safe](https://github.com/foonathan/type_safe)
 
 ## Install

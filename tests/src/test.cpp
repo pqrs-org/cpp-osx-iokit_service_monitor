@@ -25,11 +25,11 @@ int main() {
 
       CFRelease(matching_dictionary);
 
-      monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
+      auto match_subscription = monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
         // std::cout << "d" << std::flush;
       });
 
-      monitor->connect_service_terminated([](auto&& registry_entry_id) {
+      auto termination_subscription = monitor->connect_service_terminated([](auto&& registry_entry_id) {
         // std::cout << "r" << std::flush;
       });
 
@@ -42,6 +42,10 @@ int main() {
       std::promise<service_monitor::stop_status> stopped;
       monitor->async_stop([&](auto status) { stopped.set_value(status); });
       expect(stopped.get_future().get() == service_monitor::stop_status::stopped);
+
+      std::promise<bool> shut_down;
+      monitor->async_shutdown([&] { shut_down.set_value(dispatcher->dispatcher_thread()); });
+      expect(shut_down.get_future().get());
     }
 
     std::cout << std::endl;

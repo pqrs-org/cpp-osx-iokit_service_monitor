@@ -10,7 +10,6 @@
 
 #include <functional>
 #include <memory>
-#include <nod/nod.hpp>
 #include <optional>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/dispatcher.hpp>
@@ -20,10 +19,13 @@
 #include <pqrs/osx/iokit_registry_entry.hpp>
 #include <pqrs/osx/iokit_types.hpp>
 #include <pqrs/osx/kern_return.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <vector>
 
 namespace pqrs::osx {
 class iokit_service_monitor final {
+  struct dispatcher_state;
+
 public:
   enum class start_status {
     started,
@@ -37,6 +39,8 @@ public:
     std::optional<kern_return> setup_error{};
     std::optional<kern_return> match_registration_error{};
     std::optional<kern_return> termination_registration_error{};
+    // First enumeration or registry entry ID error in the initial fallback scan.
+    std::optional<kern_return> initial_scan_error{};
   };
 
   enum class stop_status {
@@ -53,11 +57,14 @@ public:
 
   // Subscription handlers run on the dispatcher. If a handler destroys
   // the monitor, that handler can finish and later handlers are skipped.
-  // Stored subscription and completion handlers are destroyed asynchronously
-  // on a background queue when their last reference is released.
-  nod::connection connect_service_matched(service_matched_handler handler);
-  nod::connection connect_service_terminated(service_terminated_handler handler);
-  nod::connection connect_error_occurred(error_handler handler);
+  // Subscription and completion handlers are destroyed asynchronously
+  // on a background queue when their last reference is released. This
+  // includes handlers rejected because shutdown has already begun.
+  // Keep the returned handle for as long as notifications are needed.
+  // Reset or destroy it outside its callback to disconnect and wait for delivery.
+  [[nodiscard]] signal_slot::scoped_connection connect_service_matched(service_matched_handler handler);
+  [[nodiscard]] signal_slot::scoped_connection connect_service_terminated(service_terminated_handler handler);
+  [[nodiscard]] signal_slot::scoped_connection connect_error_occurred(error_handler handler);
 
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 
@@ -66,6 +73,9 @@ public:
   // In that situation, cf::run_loop_thread terminates the process to avoid hanging indefinitely.
   // If monitor owned its own cf::run_loop_thread, repeated monitor construction would also repeatedly expose that failure path.
   // For that reason, cf::run_loop_thread is injected from the outside.
+  // Matching criteria must form a property list and remain unchanged during
+  // construction. The monitor takes an immutable deep copy and throws
+  // std::invalid_argument if the dictionary is not a property list.
   iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
                         pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
                         CFDictionaryRef _Nonnull matching_dictionary);
@@ -85,7 +95,9 @@ public:
   // dispatcher becomes unavailable.
   //
   // A non-cancelled start result follows registration attempts and delivery
-  // of initial registration notifications. The first periodic scan can run later.
+  // of initial matches. If match registration fails, the monitor first tries
+  // a fallback scan and reports any scan failure in initial_scan_error.
+  // Periodic scans continue even if the initial fallback scan fails.
   void async_start(start_completion_handler completion = {});
 
   // A stopped result follows native notification unregistration and delivery
@@ -94,7 +106,8 @@ public:
 
   // Permanently stop monitoring and disconnect subscriptions. Complete on the
   // dispatcher after native cleanup and destruction of subscription and
-  // start/stop handlers. Further shutdown handlers observe the same completion.
+  // start/stop handlers accepted before shutdown. Further shutdown handlers
+  // observe the same completion.
   //
   // Keep the monitor, dispatcher, and run loop alive until completion. Do not
   // synchronously wait for shutdown on either worker or in a capture destructor.
@@ -102,8 +115,11 @@ public:
   void async_shutdown(shutdown_completion_handler completion = {});
 
 private:
-  struct dispatcher_state;
   struct run_loop_state;
+
+  iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
+                        pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
+                        cf::cf_ptr<CFDictionaryRef> matching_dictionary);
 
   [[nodiscard]] static std::vector<iokit_registry_entry> make_services(const iokit_iterator& iterator);
 

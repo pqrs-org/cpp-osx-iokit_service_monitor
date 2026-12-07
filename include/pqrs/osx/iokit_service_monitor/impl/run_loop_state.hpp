@@ -1,6 +1,6 @@
 #pragma once
 
-// (C) Copyright Takayama Fumihiko 2018.
+// (C) Copyright Takayama Fumihiko 2026.
 // Distributed under the Boost Software License, Version 1.0.
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
@@ -113,12 +113,8 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
       stop_notifications();
     }
 
-    complete_after_dispatch(
-        [](dispatcher_state& output) { output.stop(); },
-        completion ? request_completion([completion](completion_status status) {
-          (*completion)(status == completion_status::cancelled ? stop_status::cancelled : stop_status::stopped);
-        })
-                   : request_completion{});
+    complete_after_dispatch(completion, stop_status::stopped, stop_status::cancelled,
+                            [](dispatcher_state& output, stop_status&) { output.stop(); });
   }
 
   void dispose() {
@@ -149,44 +145,40 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
   }
 
 private:
-  enum class completion_status {
-    completed,
-    cancelled,
-  };
-
-  using request_completion = std::function<void(completion_status)>;
+  using request_completion = std::function<void(dispatcher_state&)>;
 
   void finish_start(start_result result, const std::shared_ptr<start_completion_handler>& completion) {
-    complete_after_dispatch(
-        [status = result.status](dispatcher_state& output) {
-          if (status == start_status::started || status == start_status::degraded) {
-            output.start_scan_timer();
-          }
-        },
-        completion ? request_completion([completion, result](completion_status status) {
-          (*completion)(status == completion_status::cancelled ? start_result{start_status::cancelled} : result);
-        })
-                   : request_completion{});
+    complete_after_dispatch(completion, result, start_result{start_status::cancelled},
+                            [](dispatcher_state& output, start_result& result) { output.finish_start(result); });
   }
 
-  template <typename Task>
-  void complete_after_dispatch(Task task, request_completion completion) {
+  template <typename Handler, typename Result, typename Task>
+  void complete_after_dispatch(const std::shared_ptr<Handler>& completion, Result result, Result cancelled, Task task) {
     if (!completion) {
-      if (!dispatcher_state_->post(std::move(task)) && dispatcher_state_->active_.load()) {
+      if (!dispatcher_state_->post([task, result](dispatcher_state& output) {
+            auto applied_result = result;
+            task(output, applied_result);
+          }) &&
+          dispatcher_state_->active_.load()) {
         dispose();
       }
       return;
     }
 
     const auto id = ++last_request_id_;
-    auto pending = std::make_shared<request_completion>(std::move(completion));
+    auto pending = std::make_shared<request_completion>([completion, result, cancelled, task](dispatcher_state& output) mutable {
+      if (output.active_.load()) {
+        task(output, result);
+      }
+      // Initial matches can trigger shutdown or destroy the monitor.
+      if (!output.abandoned()) {
+        (*completion)(output.active_.load() ? result : cancelled);
+      }
+    });
     pending_completions_.emplace(id, pending);
     // The dispatcher can retain queued work after termination. Its task
     // references the user's completion weakly so cleanup can release it.
-    if (!dispatcher_state_->post_request([weak = weak_from_this(), weak_completion = std::weak_ptr(pending), id, task = std::move(task)](dispatcher_state& output) {
-          if (output.active_.load()) {
-            task(output);
-          }
+    if (!dispatcher_state_->post_request([weak = weak_from_this(), weak_completion = std::weak_ptr(pending), id](dispatcher_state& output) {
           if (auto completion = weak_completion.lock()) {
             // The handler can trigger shutdown. Queue bookkeeping first.
             if (auto self = weak.lock()) {
@@ -196,10 +188,7 @@ private:
                 }
               });
             }
-            const auto status = output.active_.load() ? completion_status::completed : completion_status::cancelled;
-            if (!output.abandoned()) {
-              (*completion)(status);
-            }
+            (*completion)(output);
           }
         })) {
       dispose();

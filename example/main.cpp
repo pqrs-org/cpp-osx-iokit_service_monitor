@@ -25,7 +25,7 @@ int main() {
                                                                               run_loop_thread,
                                                                               matching_dictionary);
 
-    service_monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
+    auto match_subscription = service_monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
 
       io_name_t name;
@@ -39,12 +39,12 @@ int main() {
       std::cout << std::endl;
     });
 
-    service_monitor->connect_service_terminated([](auto&& registry_entry_id) {
+    auto termination_subscription = service_monitor->connect_service_terminated([](auto&& registry_entry_id) {
       std::cout << "service_terminated registry_entry_id:" << registry_entry_id << std::endl;
       std::cout << std::endl;
     });
 
-    service_monitor->connect_error_occurred([](auto&& message, auto&& kern_return) {
+    auto error_subscription = service_monitor->connect_error_occurred([](auto&& message, auto&& kern_return) {
       std::cerr << "error_occurred " << message << " " << kern_return << std::endl;
     });
 

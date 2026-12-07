@@ -1,6 +1,6 @@
 #pragma once
 
-// (C) Copyright Takayama Fumihiko 2018.
+// (C) Copyright Takayama Fumihiko 2026.
 // Distributed under the Boost Software License, Version 1.0.
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <dispatch/dispatch.h>
 #include <mutex>
+#include <pqrs/signal_slot/signal.hpp>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace pqrs::osx {
@@ -36,22 +38,26 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   }
 
   struct signals final {
-    nod::signal<void(iokit_registry_entry_id::value_t, iokit_object_ptr)> service_matched;
-    nod::signal<void(iokit_registry_entry_id::value_t)> service_terminated;
-    nod::signal<void(const std::string&, kern_return)> error_occurred;
+    signal_slot::signal<void(iokit_registry_entry_id::value_t, iokit_object_ptr)> service_matched;
+    signal_slot::signal<void(iokit_registry_entry_id::value_t)> service_terminated;
+    signal_slot::signal<void(const std::string&, kern_return)> error_occurred;
   };
 
   template <typename Signal, typename Handler>
-  nod::connection connect(Signal signals::* _Nonnull signal, Handler handler) {
-    std::lock_guard lock(handlers_mutex_);
-    if (!active_.load() || !handler) {
+  signal_slot::scoped_connection connect(Signal signals::* _Nonnull signal, Handler handler) {
+    if (!handler) {
       return {};
     }
 
-    return (signals_.get()->*signal).connect([weak = weak_from_this(), handler = retain_handler(std::move(handler))](const auto&... args) {
+    std::lock_guard lock(handlers_mutex_);
+    if (!active_.load()) {
+      store_handler(std::move(handler));
+      return {};
+    }
+
+    return (signals_.get()->*signal).connect([weak = weak_from_this(), handler = retain_handler(std::move(handler))](auto&&... args) {
       if (auto self = weak.lock(); self && self->active_.load()) {
-        auto callback = *handler;
-        callback(args...);
+        (*handler)(std::forward<decltype(args)>(args)...);
       }
     });
   }
@@ -63,6 +69,8 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     std::lock_guard lock(handlers_mutex_);
     if (active_.load()) {
       submit(handler ? retain_handler(std::move(handler)) : nullptr);
+    } else if (handler) {
+      store_handler(std::move(handler));
     }
   }
 
@@ -70,8 +78,7 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     std::lock_guard lock(handlers_mutex_);
     if (completion) {
       // Shutdown completions report retirement of the other handlers.
-      shutdown_completions_.push_back(store_handler(
-          std::make_unique<stored_handler<shutdown_completion_handler>>(std::weak_ptr<dispatcher_state>{}, std::move(completion))));
+      shutdown_completions_.push_back(store_handler(std::move(completion)));
     }
     const auto was_active = active_.exchange(false);
     post_shutdown_if_ready();
@@ -82,8 +89,6 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     enqueue_to_dispatcher([weak = weak_from_this()] {
       if (auto self = weak.lock()) {
         self->stop();
-        // Destroy the signals without holding a signal mutex. Nod may wait
-        // for an in-flight connection::disconnect during signal destruction.
         self->signals_.reset();
 
         std::lock_guard lock(self->handlers_mutex_);
@@ -124,13 +129,29 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     return abandoned_.load();
   }
 
-  void start_scan_timer() {
+  void finish_start(start_result& result) {
+    if (result.status != start_status::started && result.status != start_status::degraded) {
+      return;
+    }
+
+    const auto needs_fallback_scan = result.match_registration_error.has_value();
+    start_scan_timer(!needs_fallback_scan);
+    if (needs_fallback_scan) {
+      result.initial_scan_error = scan(scan_generation_);
+    }
+  }
+
+  void start_scan_timer(bool scan_immediately) {
     // Rescan periodically to recover missed IOKit match or termination notifications.
+    // The timer fires immediately on start. Skip that tick if startup scans inline.
     const auto generation = ++scan_generation_;
+    scan_on_next_tick_ = scan_immediately;
     scan_timer_.start(
         [weak = weak_from_this(), generation] {
           if (auto self = weak.lock(); self && self->active_.load() && self->scan_generation_ == generation) {
-            self->scan(generation);
+            if (std::exchange(self->scan_on_next_tick_, true)) {
+              self->scan(generation);
+            }
           }
         },
         std::chrono::milliseconds(3000));
@@ -140,20 +161,18 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     // The timer can already have queued its callback on the dispatcher.
     ++scan_generation_;
     scan_timer_.stop();
-    registry_entry_ids_.clear();
+    consecutive_scan_misses_.clear();
   }
 
   void invoke_service_matched(iokit_registry_entry_id::value_t registry_entry_id,
                               iokit_registry_entry service) {
-    if (!registry_entry_ids_.contains(registry_entry_id)) {
-      registry_entry_ids_.insert(registry_entry_id);
+    if (consecutive_scan_misses_.insert_or_assign(registry_entry_id, 0).second) {
       signals_->service_matched(registry_entry_id, service.get());
     }
   }
 
   void invoke_service_terminated(iokit_registry_entry_id::value_t registry_entry_id) {
-    if (registry_entry_ids_.contains(registry_entry_id)) {
-      registry_entry_ids_.erase(registry_entry_id);
+    if (consecutive_scan_misses_.erase(registry_entry_id)) {
       signals_->service_terminated(registry_entry_id);
     }
   }
@@ -172,7 +191,8 @@ private:
   };
 
   template <typename Handler>
-  static std::shared_ptr<Handler> store_handler(std::unique_ptr<stored_handler<Handler>> storage) {
+  static std::shared_ptr<Handler> store_handler(Handler handler, std::weak_ptr<dispatcher_state> tracker = {}) {
+    auto storage = std::make_unique<stored_handler<Handler>>(std::move(tracker), std::move(handler));
     auto owner = std::shared_ptr<stored_handler<Handler>>(storage.release(), [](stored_handler<Handler>* value) {
       // Capture destruction can depend on either worker. Report retirement
       // after the destructor returns, without blocking either worker.
@@ -193,9 +213,9 @@ private:
   // Called with handlers_mutex_ held.
   template <typename Handler>
   std::shared_ptr<Handler> retain_handler(Handler handler) {
-    auto storage = std::make_unique<stored_handler<Handler>>(weak_from_this(), std::move(handler));
+    auto stored = store_handler(std::move(handler), weak_from_this());
     ++retained_handlers_;
-    return store_handler(std::move(storage));
+    return stored;
   }
 
   // Called with handlers_mutex_ held. The task delivers outside the lock.
@@ -216,58 +236,73 @@ private:
     });
   }
 
-  void scan(uint64_t generation) {
-    if (!*matching_dictionary_) {
-      return;
-    }
-
+  std::optional<kern_return> scan(uint64_t generation) {
     io_iterator_t it = IO_OBJECT_NULL;
     CFRetain(*matching_dictionary_);
     kern_return r = IOServiceGetMatchingServices(type_safe::get(iokit_mach_port::null),
                                                  *matching_dictionary_,
                                                  &it);
     if (!r) {
+      // A failed enumeration gives no evidence of absence and breaks the streak.
+      for (auto& [id, misses] : consecutive_scan_misses_) {
+        misses = 0;
+      }
       post([generation, r](dispatcher_state& output) {
         if (output.scan_generation_ == generation) {
           output.report_error("IOServiceGetMatchingServices is failed.", r);
         }
       });
-      return;
+      return r;
     }
 
     auto services = make_services(adopt_iokit_iterator(it));
     std::unordered_set<iokit_registry_entry_id::value_t> current_registry_entry_ids;
     current_registry_entry_ids.reserve(services.size());
 
-    for (const auto& s : services) {
-      if (auto registry_entry_id = s.find_registry_entry_id()) {
-        current_registry_entry_ids.insert(*registry_entry_id);
-        invoke_service_matched(*registry_entry_id, s);
-        if (!active_.load()) {
-          return;
+    std::optional<kern_return> first_id_error;
+    for (const auto& service : services) {
+      uint64_t raw_id;
+      kern_return result = IORegistryEntryGetRegistryEntryID(*service.get(), &raw_id);
+      if (!result) {
+        if (!first_id_error) {
+          first_id_error = result;
         }
+        continue;
+      }
+
+      auto id = iokit_registry_entry_id::value_t(raw_id);
+      current_registry_entry_ids.insert(id);
+      invoke_service_matched(id, service);
+      if (!active_.load()) {
+        return first_id_error;
       }
     }
 
-    std::unordered_set<iokit_registry_entry_id::value_t> terminated_registry_entry_ids;
-    for (const auto stored_registry_entry_id : registry_entry_ids_) {
-      if (!current_registry_entry_ids.contains(stored_registry_entry_id)) {
-        terminated_registry_entry_ids.insert(stored_registry_entry_id);
+    // When some IDs could not be read, an absent ID may be among them.
+    // Repeated misses also recover dropped terminations if scans stay incomplete.
+    constexpr unsigned int max_consecutive_scan_misses = 3;
+    std::vector<iokit_registry_entry_id::value_t> terminated_registry_entry_ids;
+    for (auto& [id, misses] : consecutive_scan_misses_) {
+      if (!current_registry_entry_ids.contains(id) &&
+          (!first_id_error || ++misses >= max_consecutive_scan_misses)) {
+        terminated_registry_entry_ids.push_back(id);
       }
     }
 
     for (const auto terminated_registry_entry_id : terminated_registry_entry_ids) {
       invoke_service_terminated(terminated_registry_entry_id);
       if (!active_.load()) {
-        return;
+        break;
       }
     }
+    return first_id_error;
   }
 
   cf::cf_ptr<CFDictionaryRef> matching_dictionary_;
 
-  std::unordered_set<iokit_registry_entry_id::value_t> registry_entry_ids_;
+  std::unordered_map<iokit_registry_entry_id::value_t, unsigned int> consecutive_scan_misses_;
   uint64_t scan_generation_{0};
+  bool scan_on_next_tick_{true};
 
   std::unique_ptr<signals> signals_ = std::make_unique<signals>();
   std::mutex handlers_mutex_;
