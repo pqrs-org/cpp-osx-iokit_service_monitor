@@ -76,8 +76,10 @@ public:
   // background queue when their last reference is released. This includes
   // handlers rejected because shutdown has already begun.
   // Omitted handlers are ignored. The returned handle owns the whole subscription.
-  // Reset or destroy it outside its callbacks to disconnect and wait for delivery.
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers callbacks);
+  // Copy lvalue handlers and transfer rvalue handlers into the subscription.
+  // Reset or destroy the handle outside its callbacks to disconnect and wait for delivery.
+  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks);
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks);
 
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 
@@ -100,7 +102,8 @@ public:
   // or completion handlers.
   ~iokit_service_monitor();
 
-  // Completion handlers run on the dispatcher. Keep both worker threads
+  // Completion handlers are copied from lvalues and transferred from rvalues.
+  // They run on the dispatcher. Keep both worker threads
   // running through completion. Shutdown cancels accepted start/stop requests
   // whose completion has not begun delivery and reports cancelled on the
   // dispatcher. Requests submitted after shutdown begins are ignored.
@@ -111,11 +114,13 @@ public:
   // of initial matches. If match registration fails, the monitor first tries
   // a fallback scan and reports any scan failure in initial_scan_error.
   // Periodic scans continue even if the initial fallback scan fails.
-  void async_start(start_completion_handler completion = {});
+  void async_start(const start_completion_handler& completion);
+  void async_start(start_completion_handler&& completion = {});
 
   // A stopped result follows native notification unregistration and delivery
   // or invalidation of queued notifications from that session.
-  void async_stop(stop_completion_handler completion = {});
+  void async_stop(const stop_completion_handler& completion);
+  void async_stop(stop_completion_handler&& completion = {});
 
   // Permanently stop monitoring and disconnect subscriptions. Complete on the
   // dispatcher after native cleanup and destruction of subscription and
@@ -125,7 +130,8 @@ public:
   // Keep the monitor, dispatcher, and run loop alive until completion. Do not
   // synchronously wait for shutdown on either worker or in a capture destructor.
   // Shutdown handlers themselves are outside this release barrier.
-  void async_shutdown(shutdown_completion_handler completion = {});
+  void async_shutdown(const shutdown_completion_handler& completion);
+  void async_shutdown(shutdown_completion_handler&& completion = {});
 
 private:
   struct run_loop_state;

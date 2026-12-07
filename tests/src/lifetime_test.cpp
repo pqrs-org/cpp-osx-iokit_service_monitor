@@ -589,13 +589,15 @@ int main() {
       rejected_start,
       rejected_stop,
       rejected_subscription,
+      rejected_named_subscription,
     };
 
     for (auto kind : {handler_kind::retained_stop,
                       handler_kind::retained_subscription,
                       handler_kind::rejected_start,
                       handler_kind::rejected_stop,
-                      handler_kind::rejected_subscription}) {
+                      handler_kind::rejected_subscription,
+                      handler_kind::rejected_named_subscription}) {
       const auto retained = kind == handler_kind::retained_stop || kind == handler_kind::retained_subscription;
       fixture f(0, 0);
       auto owner = std::make_shared<client>(f.dispatcher);
@@ -624,6 +626,7 @@ int main() {
       });
       wait(entered.get_future());
 
+      std::promise<bool> named_subscription_consumed;
       pqrs::signal_slot::scoped_connection subscription;
       if (retained) {
         if (kind == handler_kind::retained_subscription) {
@@ -637,6 +640,7 @@ int main() {
       } else {
         auto pending = std::make_shared<std::shared_ptr<client>>(std::move(owner));
         auto monitor = m.get();
+        auto consumed = &named_subscription_consumed;
         f.run_loop->enqueue(^{
           auto capture = std::move(*pending);
           switch (kind) {
@@ -649,6 +653,13 @@ int main() {
             case handler_kind::rejected_subscription:
               static_cast<void>(monitor->connect({.service_matched = [capture = std::move(capture)](auto, auto) {}}));
               break;
+            case handler_kind::rejected_named_subscription: {
+              using monitor_type = pqrs::osx::iokit_service_monitor;
+              monitor_type::handlers callbacks{.service_matched = [capture = std::move(capture)](auto, auto) {}};
+              auto rejected = monitor->connect(std::move(callbacks));
+              consumed->set_value(!callbacks.service_matched && !rejected.connected());
+              break;
+            }
             default:
               std::abort();
           }
@@ -661,7 +672,73 @@ int main() {
       release.set_value();
       wait(returned.get_future());
       wait(std::move(detached));
+      if (kind == handler_kind::rejected_named_subscription) {
+        expect(wait(named_subscription_consumed.get_future()));
+      }
     }
+  };
+
+  "moving completion handlers from the run loop releases captures in the background"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::promise<void> shutdown;
+    const monitor::shutdown_completion_handler on_shutdown = [&] { shutdown.set_value(); };
+    m->async_shutdown(on_shutdown);
+    wait(shutdown.get_future());
+    expect(static_cast<bool>(on_shutdown));
+
+    const auto object_id = pqrs::dispatcher::make_new_object_id();
+    f.dispatcher->attach(object_id);
+    const auto* barrier_id = &object_id;
+    auto dispatcher = f.dispatcher.get();
+    auto run_loop = f.run_loop.get();
+    auto target = m.get();
+
+    enum class request { start,
+                         stop,
+                         shutdown };
+    for (auto kind : {request::start, request::stop, request::shutdown}) {
+      auto consumed = std::make_shared<std::promise<bool>>();
+      auto retired = std::make_shared<std::promise<bool>>();
+      f.run_loop->enqueue(^{
+        const auto run_loop_id = std::this_thread::get_id();
+        auto capture = std::shared_ptr<void>(nullptr, [retired, dispatcher, run_loop, barrier_id, run_loop_id](void*) {
+          auto barrier = std::make_shared<std::promise<void>>();
+          auto crossed_run_loop = barrier->get_future();
+          dispatcher->enqueue(*barrier_id, [barrier, run_loop] {
+            run_loop->enqueue(^{ barrier->set_value(); });
+          });
+          crossed_run_loop.wait();
+          retired->set_value(std::this_thread::get_id() != run_loop_id);
+        });
+
+        auto handler = [capture = std::move(capture)](auto&&...) {};
+        switch (kind) {
+          case request::start: {
+            monitor::start_completion_handler completion(std::move(handler));
+            target->async_start(std::move(completion));
+            consumed->set_value(!completion);
+            break;
+          }
+          case request::stop: {
+            monitor::stop_completion_handler completion(std::move(handler));
+            target->async_stop(std::move(completion));
+            consumed->set_value(!completion);
+            break;
+          }
+          case request::shutdown: {
+            monitor::shutdown_completion_handler completion(std::move(handler));
+            target->async_shutdown(std::move(completion));
+            consumed->set_value(!completion);
+            break;
+          }
+        }
+      });
+
+      expect(wait(consumed->get_future()));
+      expect(wait(retired->get_future()));
+    }
+    f.dispatcher->detach(object_id);
   };
 
   "shutdown cancels accepted start and stop requests once on the dispatcher"_test = [] {
@@ -1092,8 +1169,10 @@ int main() {
     unsigned int calls = 0;
     expect(!m->connect({}).connected());
     {
-      auto subscription = m->connect({.service_matched = [&](auto, auto) { ++calls; }});
+      const monitor::handlers callbacks{.service_matched = [&](auto, auto) { ++calls; }};
+      auto subscription = m->connect(callbacks);
       expect(subscription.connected());
+      expect(static_cast<bool>(callbacks.service_matched));
     }
 
     auto active_subscription = m->connect({.service_matched = [&](auto, auto) { ++calls; }});

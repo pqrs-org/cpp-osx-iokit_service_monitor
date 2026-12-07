@@ -43,11 +43,19 @@ inline iokit_service_monitor::~iokit_service_monitor() {
   }
 }
 
-inline signal_slot::scoped_connection iokit_service_monitor::connect(handlers callbacks) {
+inline signal_slot::scoped_connection iokit_service_monitor::connect(const handlers& callbacks) {
+  return connect(handlers(callbacks));
+}
+
+inline signal_slot::scoped_connection iokit_service_monitor::connect(handlers&& callbacks) {
   return dispatcher_state_->connect(callbacks);
 }
 
-inline void iokit_service_monitor::async_start(start_completion_handler completion) {
+inline void iokit_service_monitor::async_start(const start_completion_handler& completion) {
+  async_start(start_completion_handler(completion));
+}
+
+inline void iokit_service_monitor::async_start(start_completion_handler&& completion) {
   auto state = run_loop_state_;
   dispatcher_state_->submit(completion, [state](auto handler) {
     state->run_loop_thread_->enqueue(^{
@@ -56,7 +64,11 @@ inline void iokit_service_monitor::async_start(start_completion_handler completi
   });
 }
 
-inline void iokit_service_monitor::async_stop(stop_completion_handler completion) {
+inline void iokit_service_monitor::async_stop(const stop_completion_handler& completion) {
+  async_stop(stop_completion_handler(completion));
+}
+
+inline void iokit_service_monitor::async_stop(stop_completion_handler&& completion) {
   auto state = run_loop_state_;
   dispatcher_state_->submit(completion, [state](auto handler) {
     state->run_loop_thread_->enqueue(^{
@@ -65,7 +77,11 @@ inline void iokit_service_monitor::async_stop(stop_completion_handler completion
   });
 }
 
-inline void iokit_service_monitor::async_shutdown(shutdown_completion_handler completion) {
+inline void iokit_service_monitor::async_shutdown(const shutdown_completion_handler& completion) {
+  async_shutdown(shutdown_completion_handler(completion));
+}
+
+inline void iokit_service_monitor::async_shutdown(shutdown_completion_handler&& completion) {
   auto state = run_loop_state_;
   if (dispatcher_state_->begin_shutdown(completion)) {
     state->run_loop_thread_->enqueue(^{
