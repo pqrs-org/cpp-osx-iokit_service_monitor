@@ -250,22 +250,19 @@ private:
     return std::shared_ptr<Handler>(stored, &stored->callback);
   }
 
-  // Called with handlers_mutex_ held. The task delivers outside the lock.
+  // Called with handlers_mutex_ held. Each task delivers outside the lock.
   void post_shutdown_if_ready() {
     if (!shutdown_drained_ || retained_handlers_ != 0 || shutdown_completions_.empty()) {
       return;
     }
 
-    enqueue_to_dispatcher([weak = weak_from_this(), completions = std::exchange(shutdown_completions_, {})] {
-      if (auto self = weak.lock()) {
-        for (const auto& completion : completions) {
-          if (self->abandoned_.load()) {
-            return;
-          }
+    for (auto& completion : std::exchange(shutdown_completions_, {})) {
+      enqueue_to_dispatcher([weak = weak_from_this(), completion = std::move(completion)] {
+        if (auto self = weak.lock(); self && !self->abandoned()) {
           completion->callback();
         }
-      }
-    });
+      });
+    }
   }
 
   std::optional<kern_return> scan(uint64_t generation) {

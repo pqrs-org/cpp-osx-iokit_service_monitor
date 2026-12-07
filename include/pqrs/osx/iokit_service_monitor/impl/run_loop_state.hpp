@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <map>
 
 namespace pqrs::osx {
@@ -167,12 +168,22 @@ private:
 
     const auto id = ++last_request_id_;
     auto pending = std::make_shared<request_completion>([completion, result, cancelled, task](dispatcher_state& output) mutable {
+      std::exception_ptr task_error;
       if (output.active_.load()) {
-        task(output, result);
+        try {
+          task(output, result);
+        } catch (...) {
+          // Initial scan notifications can throw. Deliver completion before
+          // passing the exception to the dispatcher's execution wrapper.
+          task_error = std::current_exception();
+        }
       }
       // Initial matches can trigger shutdown or destroy the monitor.
       if (!output.abandoned()) {
         (*completion)(output.active_.load() ? result : cancelled);
+      }
+      if (task_error) {
+        std::rethrow_exception(task_error);
       }
     });
     pending_completions_.emplace(id, pending);

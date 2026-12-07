@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -137,7 +138,10 @@ T wait(std::future<T> future) {
 }
 
 struct fixture final {
-  fixture(unsigned int initial_services, unsigned int scan_services) {
+  fixture(unsigned int initial_services,
+          unsigned int scan_services,
+          pqrs::dispatcher::dispatcher::execution_wrapper wrapper = {})
+      : dispatcher(std::make_shared<pqrs::dispatcher::dispatcher>(clock, std::move(wrapper))) {
     initially_matched_services = initial_services;
     scanned_services = scan_services;
     notification_registrations = 0;
@@ -195,7 +199,7 @@ struct fixture final {
   }
 
   std::shared_ptr<pqrs::dispatcher::pseudo_time_source> clock = std::make_shared<pqrs::dispatcher::pseudo_time_source>();
-  std::shared_ptr<pqrs::dispatcher::dispatcher> dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(clock);
+  std::shared_ptr<pqrs::dispatcher::dispatcher> dispatcher;
   std::shared_ptr<pqrs::cf::run_loop_thread> run_loop = std::make_shared<pqrs::cf::run_loop_thread>();
 };
 } // namespace
@@ -283,6 +287,34 @@ int main() {
       m->async_shutdown([&] { shutdown.set_value(); });
       wait(shutdown.get_future());
     }
+  };
+
+  "a throwing fallback match handler preserves start completion"_test = [] {
+    std::promise<std::string> exception_reported;
+    fixture f(0, 1, [&](const auto& task) {
+      try {
+        task();
+      } catch (const std::runtime_error& e) {
+        exception_reported.set_value(e.what());
+      }
+    });
+    match_registration_error = kIOReturnUnsupported;
+
+    auto m = f.make_monitor();
+    auto subscription = m->connect({
+        .service_matched = [](auto, auto) { throw std::runtime_error("fallback match failed"); },
+    });
+    std::promise<monitor::start_result> started;
+    m->async_start([&](auto result) { started.set_value(result); });
+
+    auto result = wait(started.get_future());
+    expect(result.status == monitor::start_status::degraded);
+    expect(result.match_registration_error == pqrs::osx::kern_return(kIOReturnUnsupported));
+    expect(wait(exception_reported.get_future()) == "fallback match failed");
+
+    std::promise<void> shutdown;
+    m->async_shutdown([&] { shutdown.set_value(); });
+    wait(shutdown.get_future());
   };
 
   "shutdown from an initial fallback match cancels start"_test = [] {
@@ -868,6 +900,28 @@ int main() {
     expect(stop_result && *stop_result == monitor::stop_status::cancelled);
     expect(!connection.connected());
     f.dispatcher->detach(dispatcher_barrier);
+  };
+
+  "a throwing shutdown handler leaves later completions deliverable"_test = [] {
+    std::promise<std::string> exception_reported;
+    fixture f(0, 0, [&](const auto& task) {
+      try {
+        task();
+      } catch (const std::runtime_error& e) {
+        exception_reported.set_value(e.what());
+      }
+    });
+    auto m = f.make_monitor();
+    std::promise<bool> completed;
+
+    f.with_dispatcher_paused([&] {
+      m->async_shutdown([] { throw std::runtime_error("first shutdown handler failed"); });
+      m->async_shutdown([&] { completed.set_value(f.dispatcher->dispatcher_thread()); });
+      f.sync_run_loop();
+    });
+
+    expect(wait(exception_reported.get_future()) == "first shutdown handler failed");
+    expect(wait(completed.get_future()));
   };
 
   "shutdown is terminal and can notify additional callers on the dispatcher"_test = [] {
