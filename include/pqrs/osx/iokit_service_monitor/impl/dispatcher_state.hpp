@@ -192,7 +192,7 @@ private:
 
   template <typename Handler>
   static std::shared_ptr<Handler> store_handler(Handler handler, std::weak_ptr<dispatcher_state> tracker = {}) {
-    auto storage = std::make_unique<stored_handler<Handler>>(std::move(tracker), std::move(handler));
+    auto storage = std::make_unique<stored_handler<Handler>>(std::weak_ptr<dispatcher_state>{}, std::move(handler));
     auto owner = std::shared_ptr<stored_handler<Handler>>(storage.release(), [](stored_handler<Handler>* value) {
       // Capture destruction can depend on either worker. Report retirement
       // after the destructor returns, without blocking either worker.
@@ -207,6 +207,8 @@ private:
         }
       });
     });
+    // A failed control block allocation calls the deleter before retain_handler can count this handler.
+    owner->tracker = std::move(tracker);
     return std::shared_ptr<Handler>(owner, &owner->callback);
   }
 

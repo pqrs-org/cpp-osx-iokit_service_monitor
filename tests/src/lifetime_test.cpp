@@ -24,6 +24,12 @@ unsigned int scans = 0;
 std::atomic<unsigned int> registry_id_queries{0};
 std::function<kern_return_t()> scan_result;
 std::optional<io_registry_entry_t> unreadable_scanned_service;
+struct notification_callback final {
+  IOServiceMatchingCallback callback;
+  void* refcon;
+  io_iterator_t iterator;
+};
+std::function<void(bool, notification_callback)> observe_notification_registration;
 std::function<void(CFDictionaryRef)> observe_registration_dictionary;
 std::function<void(CFDictionaryRef)> observe_scan_dictionary;
 bool fail_notification_port = false;
@@ -46,8 +52,8 @@ IONotificationPortRef fake_create_notification_port(mach_port_t port) {
 kern_return_t fake_add_matching_notification(IONotificationPortRef,
                                              const io_name_t type,
                                              CFDictionaryRef matching,
-                                             IOServiceMatchingCallback,
-                                             void*,
+                                             IOServiceMatchingCallback callback,
+                                             void* refcon,
                                              io_iterator_t* iterator) {
   if (observe_registration_dictionary) {
     observe_registration_dictionary(matching);
@@ -60,6 +66,9 @@ kern_return_t fake_add_matching_notification(IONotificationPortRef,
   }
   remaining_services = is_match ? initially_matched_services : 0;
   *iterator = 1;
+  if (observe_notification_registration) {
+    observe_notification_registration(is_match, {callback, refcon, *iterator});
+  }
   return KERN_SUCCESS;
 }
 
@@ -137,6 +146,7 @@ struct fixture final {
     registry_id_queries = 0;
     scan_result = {};
     unreadable_scanned_service.reset();
+    observe_notification_registration = {};
     observe_registration_dictionary = {};
     observe_scan_dictionary = {};
     fail_notification_port = false;
@@ -373,6 +383,66 @@ int main() {
     expect(started_after_match);
     expect(stop_on_dispatcher);
     expect(ports_destroyed_before_stop == 1_u);
+  };
+
+  "registered IOKit notifications reach the dispatcher before stop completes"_test = [] {
+    fixture f(0, 0);
+    auto m = f.make_monitor();
+    std::optional<notification_callback> native_match;
+    std::optional<notification_callback> native_termination;
+    observe_notification_registration = [&](bool is_match, notification_callback notification) {
+      (is_match ? native_match : native_termination) = notification;
+    };
+
+    using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
+    std::vector<registry_id> matched;
+    std::vector<registry_id> terminated;
+    bool delivered_on_dispatcher = true;
+    auto match_subscription = m->connect_service_matched([&](auto id, auto) {
+      delivered_on_dispatcher &= f.dispatcher->dispatcher_thread();
+      matched.push_back(id);
+    });
+    auto termination_subscription = m->connect_service_terminated([&](auto id) {
+      delivered_on_dispatcher &= f.dispatcher->dispatcher_thread();
+      terminated.push_back(id);
+    });
+
+    std::promise<monitor::start_result> started;
+    m->async_start([&](auto result) { started.set_value(result); });
+    expect(wait(started.get_future()).status == monitor::start_status::started);
+    observe_notification_registration = {};
+    if (!expect(native_match && native_match->callback && native_termination && native_termination->callback)) {
+      return;
+    }
+
+    const auto match = *native_match;
+    const auto termination = *native_termination;
+    std::promise<monitor::stop_status> stopped;
+    bool delivered_before_stop = false;
+    f.with_dispatcher_paused([&] {
+      f.run_loop->enqueue(^{
+        remaining_services = 2;
+        match.callback(match.refcon, match.iterator);
+        remaining_services = 1;
+        termination.callback(termination.refcon, termination.iterator);
+      });
+      f.sync_run_loop();
+      m->async_stop([&](auto status) {
+        delivered_before_stop = matched.size() == 2 && terminated.size() == 1;
+        stopped.set_value(status);
+      });
+      f.sync_run_loop();
+    });
+
+    expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
+    expect(delivered_on_dispatcher);
+    expect(delivered_before_stop);
+    expect(matched == std::vector{registry_id(102), registry_id(101)});
+    expect(terminated == std::vector{registry_id(101)});
+
+    std::promise<void> shutdown;
+    m->async_shutdown([&] { shutdown.set_value(); });
+    wait(shutdown.get_future());
   };
 
   "a stop handler runs after the last run-loop enqueue for its request"_test = [] {
