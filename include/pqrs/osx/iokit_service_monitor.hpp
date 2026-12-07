@@ -55,16 +55,29 @@ public:
   using service_terminated_handler = std::function<void(iokit_registry_entry_id::value_t)>;
   using error_handler = std::function<void(const std::string&, kern_return)>;
 
+  struct handlers final {
+    service_matched_handler service_matched{};
+    service_terminated_handler service_terminated{};
+    error_handler error_occurred{};
+
+  private:
+    friend struct dispatcher_state;
+
+    void swap(handlers& other) noexcept {
+      service_matched.swap(other.service_matched);
+      service_terminated.swap(other.service_terminated);
+      error_occurred.swap(other.error_occurred);
+    }
+  };
+
   // Subscription handlers run on the dispatcher. If a handler destroys
   // the monitor, that handler can finish and later handlers are skipped.
   // Once stored, subscription and completion handlers are destroyed on a
   // background queue when their last reference is released. This includes
   // handlers rejected because shutdown has already begun.
-  // Keep the returned handle for as long as notifications are needed.
-  // Reset or destroy it outside its callback to disconnect and wait for delivery.
-  [[nodiscard]] signal_slot::scoped_connection connect_service_matched(service_matched_handler handler);
-  [[nodiscard]] signal_slot::scoped_connection connect_service_terminated(service_terminated_handler handler);
-  [[nodiscard]] signal_slot::scoped_connection connect_error_occurred(error_handler handler);
+  // Omitted handlers are ignored. The returned handle owns the whole subscription.
+  // Reset or destroy it outside its callbacks to disconnect and wait for delivery.
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers callbacks);
 
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 

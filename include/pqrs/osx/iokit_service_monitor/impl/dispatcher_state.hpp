@@ -11,6 +11,7 @@
 #include <pqrs/signal_slot/signal.hpp>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 
 namespace pqrs::osx {
 struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispatcher_client,
@@ -37,27 +38,20 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     return false;
   }
 
-  struct signals final {
-    signal_slot::signal<void(iokit_registry_entry_id::value_t, iokit_object_ptr)> service_matched;
-    signal_slot::signal<void(iokit_registry_entry_id::value_t)> service_terminated;
-    signal_slot::signal<void(const std::string&, kern_return)> error_occurred;
-  };
-
-  template <typename Signal, typename Handler>
-  signal_slot::scoped_connection connect(Signal signals::* _Nonnull signal, Handler& handler) {
-    if (!handler) {
+  signal_slot::scoped_connection connect(handlers& callbacks) {
+    if (!callbacks.service_matched && !callbacks.service_terminated && !callbacks.error_occurred) {
       return {};
     }
 
-    auto stored = store_handler(handler);
+    auto stored = store_handler(callbacks);
     std::lock_guard lock(handlers_mutex_);
     if (!active_.load()) {
       return {};
     }
 
-    return (signals_.get()->*signal).connect([weak = weak_from_this(), handler = retain_handler(stored)](auto&&... args) {
+    return notifications_->connect([weak = weak_from_this(), callbacks = retain_handler(stored)](const notification& event) {
       if (auto self = weak.lock(); self && self->active_.load()) {
-        (*handler)(std::forward<decltype(args)>(args)...);
+        std::visit([&](const auto& payload) { payload.deliver(*callbacks); }, event);
       }
     });
   }
@@ -89,7 +83,7 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     enqueue_to_dispatcher([weak = weak_from_this()] {
       if (auto self = weak.lock()) {
         self->stop();
-        self->signals_.reset();
+        self->notifications_.reset();
 
         std::lock_guard lock(self->handlers_mutex_);
         self->shutdown_drained_ = true;
@@ -167,23 +161,58 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   void invoke_service_matched(iokit_registry_entry_id::value_t registry_entry_id,
                               iokit_registry_entry service) {
     if (consecutive_scan_misses_.insert_or_assign(registry_entry_id, 0).second) {
-      signals_->service_matched(registry_entry_id, service.get());
+      (*notifications_)(matched_event{registry_entry_id, service.get()});
     }
   }
 
   void invoke_service_terminated(iokit_registry_entry_id::value_t registry_entry_id) {
     if (consecutive_scan_misses_.erase(registry_entry_id)) {
-      signals_->service_terminated(registry_entry_id);
+      (*notifications_)(terminated_event{registry_entry_id});
     }
   }
 
   void report_error(const std::string& message, kern_return result) {
-    signals_->error_occurred(message, result);
+    (*notifications_)(error_event{message, result});
   }
 
   std::atomic<bool> active_{true};
 
 private:
+  // Delivery is synchronous, so payload references can borrow from the emitter.
+  struct matched_event final {
+    iokit_registry_entry_id::value_t id;
+    const iokit_object_ptr& service;
+
+    void deliver(const handlers& callbacks) const {
+      if (callbacks.service_matched) {
+        callbacks.service_matched(id, service);
+      }
+    }
+  };
+
+  struct terminated_event final {
+    iokit_registry_entry_id::value_t id;
+
+    void deliver(const handlers& callbacks) const {
+      if (callbacks.service_terminated) {
+        callbacks.service_terminated(id);
+      }
+    }
+  };
+
+  struct error_event final {
+    const std::string& message;
+    kern_return result;
+
+    void deliver(const handlers& callbacks) const {
+      if (callbacks.error_occurred) {
+        callbacks.error_occurred(message, result);
+      }
+    }
+  };
+
+  using notification = std::variant<matched_event, terminated_event, error_event>;
+
   template <typename Handler>
   struct stored_handler final {
     std::weak_ptr<dispatcher_state> tracker;
@@ -307,7 +336,7 @@ private:
   uint64_t scan_generation_{0};
   bool scan_on_next_tick_{true};
 
-  std::unique_ptr<signals> signals_ = std::make_unique<signals>();
+  std::optional<signal_slot::signal<void(const notification&)>> notifications_{std::in_place};
   std::mutex handlers_mutex_;
   size_t retained_handlers_{0};
   bool shutdown_drained_{false};

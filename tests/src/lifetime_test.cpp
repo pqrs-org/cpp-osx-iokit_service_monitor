@@ -259,7 +259,7 @@ int main() {
       unsigned int matches = 0;
       unsigned int matches_at_completion = 0;
       std::promise<monitor::start_result> started;
-      auto match_subscription = m->connect_service_matched([&](auto, auto) { ++matches; });
+      auto match_subscription = m->connect({.service_matched = [&](auto, auto) { ++matches; }});
       f.with_dispatcher_paused([&] {
         m->async_start([&](auto result) {
           matches_at_completion = matches;
@@ -292,9 +292,11 @@ int main() {
 
     unsigned int matches = 0;
     std::promise<void> shutdown;
-    auto match_subscription = m->connect_service_matched([&](auto, auto) {
-      ++matches;
-      m->async_shutdown([&] { shutdown.set_value(); });
+    auto match_subscription = m->connect({
+        .service_matched = [&](auto, auto) {
+          ++matches;
+          m->async_shutdown([&] { shutdown.set_value(); });
+        },
     });
     std::promise<monitor::start_result> started;
     m->async_start([&](auto result) { started.set_value(result); });
@@ -351,8 +353,10 @@ int main() {
     fixture f(1, 1);
     auto m = f.make_monitor();
     bool matched_on_dispatcher = false;
-    auto match_subscription = m->connect_service_matched([&](auto, auto) {
-      matched_on_dispatcher = f.dispatcher->dispatcher_thread();
+    auto match_subscription = m->connect({
+        .service_matched = [&](auto, auto) {
+          matched_on_dispatcher = f.dispatcher->dispatcher_thread();
+        },
     });
     bool start_on_dispatcher = false;
     bool started_after_match = false;
@@ -397,15 +401,32 @@ int main() {
     using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
     std::vector<registry_id> matched;
     std::vector<registry_id> terminated;
+    unsigned int errors = 0;
     bool delivered_on_dispatcher = true;
-    auto match_subscription = m->connect_service_matched([&](auto id, auto) {
+    const auto on_match = [&](auto id, auto) {
       delivered_on_dispatcher &= f.dispatcher->dispatcher_thread();
       matched.push_back(id);
-    });
-    auto termination_subscription = m->connect_service_terminated([&](auto id) {
+    };
+    const auto on_termination = [&](auto id) {
       delivered_on_dispatcher &= f.dispatcher->dispatcher_thread();
       terminated.push_back(id);
+    };
+    const auto on_error = [&](const auto&, auto) {
+      delivered_on_dispatcher &= f.dispatcher->dispatcher_thread();
+      ++errors;
+    };
+    auto subscription = m->connect({
+        .service_matched = on_match,
+        .service_terminated = on_termination,
+        .error_occurred = on_error,
     });
+    expect(subscription.connected());
+
+    fail_notification_port = true;
+    std::promise<monitor::start_result> failed_start;
+    m->async_start([&](auto result) { failed_start.set_value(result); });
+    expect(wait(failed_start.get_future()).status == monitor::start_status::failed);
+    fail_notification_port = false;
 
     std::promise<monitor::start_result> started;
     m->async_start([&](auto result) { started.set_value(result); });
@@ -436,6 +457,7 @@ int main() {
 
     expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     expect(delivered_on_dispatcher);
+    expect(errors == 1_u);
     expect(delivered_before_stop);
     expect(matched == std::vector{registry_id(102), registry_id(101)});
     expect(terminated == std::vector{registry_id(101)});
@@ -605,7 +627,7 @@ int main() {
       pqrs::signal_slot::scoped_connection subscription;
       if (retained) {
         if (kind == handler_kind::retained_subscription) {
-          subscription = m->connect_service_matched([owner](auto, auto) {});
+          subscription = m->connect({.service_matched = [owner](auto, auto) {}});
         } else {
           m->async_stop([owner](auto) {});
         }
@@ -625,7 +647,7 @@ int main() {
               monitor->async_stop([capture = std::move(capture)](auto) {});
               break;
             case handler_kind::rejected_subscription:
-              static_cast<void>(monitor->connect_service_matched([capture = std::move(capture)](auto, auto) {}));
+              static_cast<void>(monitor->connect({.service_matched = [capture = std::move(capture)](auto, auto) {}}));
               break;
             default:
               std::abort();
@@ -715,7 +737,7 @@ int main() {
       destructor_gate.wait();
       earlier_capture_released = true;
     });
-    auto earlier_connection = m->connect_service_matched([earlier_capture](auto, auto) {});
+    auto earlier_connection = m->connect({.service_matched = [earlier_capture](auto, auto) {}});
     earlier_capture.reset();
     earlier_connection.reset();
     wait(earlier_destructor_entered.get_future());
@@ -737,7 +759,7 @@ int main() {
       released = true;
     });
 
-    auto connection = m->connect_service_matched([capture](auto, auto) {});
+    auto connection = m->connect({.service_matched = [capture](auto, auto) {}});
     std::optional<monitor::stop_status> stop_result;
     std::promise<void> shutdown;
     auto completed = shutdown.get_future();
@@ -800,7 +822,7 @@ int main() {
     wait(shutdown.get_future());
     expect(completed_on_dispatcher);
     expect(completion_kept_capture);
-    expect(!m->connect_service_matched(match_handler).connected());
+    expect(!m->connect({.service_matched = match_handler}).connected());
     m->async_start([&](auto) { ++late_matches; });
     m->async_stop([&](auto) { ++late_matches; });
     f.sync_run_loop();
@@ -857,21 +879,23 @@ int main() {
     auto on_run_loop = f.make_monitor();
     auto on_dispatcher = f.make_monitor();
 
-    auto match_subscription = on_run_loop->connect_service_matched([&](auto, auto) {
-      auto destroy_on_run_loop = &on_run_loop;
-      auto run_loop_entered = std::make_shared<std::promise<void>>();
-      auto destroyed = run_loop_destroyed;
-      f.run_loop->enqueue(^{
-        run_loop_entered->set_value();
-        destroy_on_run_loop->reset();
-        destroyed->set_value();
-      });
-      wait(run_loop_entered->get_future());
+    auto match_subscription = on_run_loop->connect({
+        .service_matched = [&](auto, auto) {
+          auto destroy_on_run_loop = &on_run_loop;
+          auto run_loop_entered = std::make_shared<std::promise<void>>();
+          auto destroyed = run_loop_destroyed;
+          f.run_loop->enqueue(^{
+            run_loop_entered->set_value();
+            destroy_on_run_loop->reset();
+            destroyed->set_value();
+          });
+          wait(run_loop_entered->get_future());
 
-      // The other destructor can return while this dispatcher callback is running.
-      wait(run_loop_destroyed->get_future());
-      on_dispatcher.reset();
-      dispatcher_destroyed.set_value();
+          // The other destructor can return while this dispatcher callback is running.
+          wait(run_loop_destroyed->get_future());
+          on_dispatcher.reset();
+          dispatcher_destroyed.set_value();
+        },
     });
 
     on_dispatcher->async_start();
@@ -889,7 +913,7 @@ int main() {
       fixture f(0, 1);
       unsigned int matches = 0;
       auto m = f.make_monitor();
-      auto match_subscription = m->connect_service_matched([&](auto, auto) { ++matches; });
+      auto match_subscription = m->connect({.service_matched = [&](auto, auto) { ++matches; }});
 
       f.with_dispatcher_paused([&] {
         m->async_start();
@@ -912,7 +936,7 @@ int main() {
     fixture f(0, 0);
     unsigned int errors = 0;
     auto m = f.make_monitor();
-    auto error_subscription = m->connect_error_occurred([&](const auto&, auto) { ++errors; });
+    auto error_subscription = m->connect({.error_occurred = [&](const auto&, auto) { ++errors; }});
     scan_result = [&] {
       m->async_stop();
       f.sync_run_loop();
@@ -940,7 +964,7 @@ int main() {
     fixture f(3, 2);
     std::vector<pqrs::osx::iokit_registry_entry_id::value_t> terminated_ids;
     auto m = f.make_monitor();
-    auto termination_subscription = m->connect_service_terminated([&](auto id) { terminated_ids.push_back(id); });
+    auto termination_subscription = m->connect({.service_terminated = [&](auto id) { terminated_ids.push_back(id); }});
 
     f.with_dispatcher_paused([&] {
       m->async_start();
@@ -957,7 +981,7 @@ int main() {
     auto m = f.make_monitor();
     using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
     std::vector<registry_id> terminated;
-    auto termination_subscription = m->connect_service_terminated([&](auto id) { terminated.push_back(id); });
+    auto termination_subscription = m->connect({.service_terminated = [&](auto id) { terminated.push_back(id); }});
     unreadable_scanned_service = 102;
     f.with_dispatcher_paused([&] {
       m->async_start();
@@ -1006,13 +1030,15 @@ int main() {
     std::promise<void> second_match;
     std::vector<pqrs::osx::iokit_registry_entry_id::value_t> matched_ids;
     auto m = f.make_monitor();
-    auto match_subscription = m->connect_service_matched([&](auto id, auto) {
-      matched_ids.push_back(id);
-      if (matched_ids.size() == 1) {
-        first_match.set_value();
-      } else if (matched_ids.size() == 2) {
-        second_match.set_value();
-      }
+    auto match_subscription = m->connect({
+        .service_matched = [&](auto id, auto) {
+          matched_ids.push_back(id);
+          if (matched_ids.size() == 1) {
+            first_match.set_value();
+          } else if (matched_ids.size() == 2) {
+            second_match.set_value();
+          }
+        },
     });
 
     m->async_start();
@@ -1038,12 +1064,14 @@ int main() {
     unsigned int later_calls = 0;
     bool connected_after_disconnect = true;
 
-    auto match_subscription = m->connect_service_matched([&](auto, auto) {
-      ++first_calls;
-      later.reset();
-      connected_after_disconnect = later.connected();
+    auto match_subscription = m->connect({
+        .service_matched = [&](auto, auto) {
+          ++first_calls;
+          later.reset();
+          connected_after_disconnect = later.connected();
+        },
     });
-    later = m->connect_service_matched([&](auto, auto) { ++later_calls; });
+    later = m->connect({.service_matched = [&](auto, auto) { ++later_calls; }});
     expect(later.connected());
 
     std::promise<monitor::start_result> started;
@@ -1062,12 +1090,13 @@ int main() {
     fixture f(2, 2);
     auto m = f.make_monitor();
     unsigned int calls = 0;
+    expect(!m->connect({}).connected());
     {
-      auto subscription = m->connect_service_matched([&](auto, auto) { ++calls; });
+      auto subscription = m->connect({.service_matched = [&](auto, auto) { ++calls; }});
       expect(subscription.connected());
     }
 
-    auto active_subscription = m->connect_service_matched([&](auto, auto) { ++calls; });
+    auto active_subscription = m->connect({.service_matched = [&](auto, auto) { ++calls; }});
     std::promise<monitor::start_result> started;
     m->async_start([&](auto result) { started.set_value(result); });
     expect(wait(started.get_future()).status == monitor::start_status::started);
@@ -1083,8 +1112,10 @@ int main() {
     fixture f(2, 2);
     auto m = f.make_monitor();
     std::vector<unsigned int> counts;
-    auto match_subscription = m->connect_service_matched([&counts, count = 0u](auto, auto) mutable {
-      counts.push_back(++count);
+    auto match_subscription = m->connect({
+        .service_matched = [&counts, count = 0u](auto, auto) mutable {
+          counts.push_back(++count);
+        },
     });
 
     std::promise<monitor::start_result> started;
@@ -1103,13 +1134,15 @@ int main() {
     unsigned int matches = 0;
     unsigned int later_matches = 0;
     auto m = f.make_monitor();
-    auto match_subscription = m->connect_service_matched([&](auto, auto) {
-      if (++matches == 1) {
-        m.reset();
-        destroyed.set_value();
-      }
+    auto match_subscription = m->connect({
+        .service_matched = [&](auto, auto) {
+          if (++matches == 1) {
+            m.reset();
+            destroyed.set_value();
+          }
+        },
     });
-    auto later_subscription = m->connect_service_matched([&](auto, auto) { ++later_matches; });
+    auto later_subscription = m->connect({.service_matched = [&](auto, auto) { ++later_matches; }});
     m->async_start();
 
     wait(destroyed.get_future());
@@ -1124,12 +1157,15 @@ int main() {
     unsigned int matches = 0;
     unsigned int terminations = 0;
     auto m = f.make_monitor();
-    auto match_subscription = m->connect_service_matched([&](auto, auto) { ++matches; });
-    auto termination_subscription = m->connect_service_terminated([&](auto) {
+    const auto on_termination = [&](auto) {
       if (++terminations == 1) {
         m.reset();
         destroyed.set_value();
       }
+    };
+    auto subscription = m->connect({
+        .service_matched = [&](auto, auto) { ++matches; },
+        .service_terminated = on_termination,
     });
     m->async_start();
 

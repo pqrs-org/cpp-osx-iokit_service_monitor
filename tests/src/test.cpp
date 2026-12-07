@@ -25,12 +25,9 @@ int main() {
 
       CFRelease(matching_dictionary);
 
-      auto match_subscription = monitor->connect_service_matched([](auto&& registry_entry_id, auto&& service_ptr) {
-        // std::cout << "d" << std::flush;
-      });
-
-      auto termination_subscription = monitor->connect_service_terminated([](auto&& registry_entry_id) {
-        // std::cout << "r" << std::flush;
+      auto subscription = monitor->connect({
+          .service_matched = [](auto, auto) {},
+          .service_terminated = [](auto) {},
       });
 
       using service_monitor = pqrs::osx::iokit_service_monitor;

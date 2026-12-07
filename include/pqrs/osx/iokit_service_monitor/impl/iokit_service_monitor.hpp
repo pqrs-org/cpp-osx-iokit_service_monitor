@@ -43,16 +43,8 @@ inline iokit_service_monitor::~iokit_service_monitor() {
   }
 }
 
-inline signal_slot::scoped_connection iokit_service_monitor::connect_service_matched(service_matched_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::service_matched, handler);
-}
-
-inline signal_slot::scoped_connection iokit_service_monitor::connect_service_terminated(service_terminated_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::service_terminated, handler);
-}
-
-inline signal_slot::scoped_connection iokit_service_monitor::connect_error_occurred(error_handler handler) {
-  return dispatcher_state_->connect(&dispatcher_state::signals::error_occurred, handler);
+inline signal_slot::scoped_connection iokit_service_monitor::connect(handlers callbacks) {
+  return dispatcher_state_->connect(callbacks);
 }
 
 inline void iokit_service_monitor::async_start(start_completion_handler completion) {
