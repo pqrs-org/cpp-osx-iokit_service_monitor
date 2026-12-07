@@ -131,7 +131,7 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     const auto needs_fallback_scan = result.match_registration_error.has_value();
     start_scan_timer(!needs_fallback_scan);
     if (needs_fallback_scan) {
-      result.initial_scan_error = scan(scan_generation_);
+      scan(scan_generation_, result.initial_scan_error);
     }
   }
 
@@ -144,7 +144,8 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
         [weak = weak_from_this(), generation] {
           if (auto self = weak.lock(); self && self->active_.load() && self->scan_generation_ == generation) {
             if (std::exchange(self->scan_on_next_tick_, true)) {
-              self->scan(generation);
+              std::optional<kern_return> scan_error;
+              self->scan(generation, scan_error);
             }
           }
         },
@@ -265,13 +266,14 @@ private:
     }
   }
 
-  std::optional<kern_return> scan(uint64_t generation) {
+  void scan(uint64_t generation, std::optional<kern_return>& scan_error) {
     io_iterator_t it = IO_OBJECT_NULL;
     CFRetain(*matching_dictionary_);
     kern_return r = IOServiceGetMatchingServices(type_safe::get(iokit_mach_port::null),
                                                  *matching_dictionary_,
                                                  &it);
     if (!r) {
+      scan_error = r;
       // A failed enumeration gives no evidence of absence and breaks the streak.
       for (auto& [id, misses] : consecutive_scan_misses_) {
         misses = 0;
@@ -281,20 +283,19 @@ private:
           output.report_error("IOServiceGetMatchingServices is failed.", r);
         }
       });
-      return r;
+      return;
     }
 
     auto services = make_services(adopt_iokit_iterator(it));
     std::unordered_set<iokit_registry_entry_id::value_t> current_registry_entry_ids;
     current_registry_entry_ids.reserve(services.size());
 
-    std::optional<kern_return> first_id_error;
     for (const auto& service : services) {
       uint64_t raw_id;
       kern_return result = IORegistryEntryGetRegistryEntryID(*service.get(), &raw_id);
       if (!result) {
-        if (!first_id_error) {
-          first_id_error = result;
+        if (!scan_error) {
+          scan_error = result;
         }
         continue;
       }
@@ -303,7 +304,7 @@ private:
       current_registry_entry_ids.insert(id);
       invoke_service_matched(id, service);
       if (!active_.load()) {
-        return first_id_error;
+        return;
       }
     }
 
@@ -313,7 +314,7 @@ private:
     std::vector<iokit_registry_entry_id::value_t> terminated_registry_entry_ids;
     for (auto& [id, misses] : consecutive_scan_misses_) {
       if (!current_registry_entry_ids.contains(id) &&
-          (!first_id_error || ++misses >= max_consecutive_scan_misses)) {
+          (!scan_error || ++misses >= max_consecutive_scan_misses)) {
         terminated_registry_entry_ids.push_back(id);
       }
     }
@@ -324,7 +325,6 @@ private:
         break;
       }
     }
-    return first_id_error;
   }
 
   cf::cf_ptr<CFDictionaryRef> matching_dictionary_;

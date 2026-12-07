@@ -291,7 +291,7 @@ int main() {
 
   "a throwing fallback match handler preserves start completion"_test = [] {
     std::promise<std::string> exception_reported;
-    fixture f(0, 1, [&](const auto& task) {
+    fixture f(0, 2, [&](const auto& task) {
       try {
         task();
       } catch (const std::runtime_error& e) {
@@ -299,6 +299,7 @@ int main() {
       }
     });
     match_registration_error = kIOReturnUnsupported;
+    unreadable_scanned_service = 102;
 
     auto m = f.make_monitor();
     auto subscription = m->connect({
@@ -310,6 +311,7 @@ int main() {
     auto result = wait(started.get_future());
     expect(result.status == monitor::start_status::degraded);
     expect(result.match_registration_error == pqrs::osx::kern_return(kIOReturnUnsupported));
+    expect(result.initial_scan_error == pqrs::osx::kern_return(kIOReturnNotReadable));
     expect(wait(exception_reported.get_future()) == "fallback match failed");
 
     std::promise<void> shutdown;
