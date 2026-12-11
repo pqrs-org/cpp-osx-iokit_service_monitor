@@ -59,7 +59,9 @@ int main() {
     global_wait->wait_notice();
 
     auto shutdown = pqrs::make_thread_wait();
-    service_monitor->async_shutdown([shutdown] { shutdown->notify(); });
+    service_monitor->async_shutdown([shutdown] {
+      shutdown->notify();
+    });
     shutdown->wait_notice();
 
     CFRelease(matching_dictionary);

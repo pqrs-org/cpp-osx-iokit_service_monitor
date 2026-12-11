@@ -193,7 +193,10 @@ struct fixture final {
     // Immediate work, including work queued by the timer, runs before this
     // barrier. The fixed clock keeps periodic scans beyond the barrier.
     std::promise<void> drained;
-    dispatcher->enqueue(object_id, [&] { drained.set_value(); }, clock->now());
+    dispatcher->enqueue(object_id, [&] {
+      drained.set_value();
+    },
+                        clock->now());
     release.set_value();
     wait(drained.get_future());
     dispatcher->detach(object_id);
@@ -215,12 +218,16 @@ int main() {
 
     auto start = [&] {
       std::promise<monitor::start_result> started;
-      m->async_start([&](auto result) { started.set_value(result); });
+      m->async_start([&](auto result) {
+        started.set_value(result);
+      });
       return wait(started.get_future());
     };
     auto stop = [&] {
       std::promise<monitor::stop_status> stopped;
-      m->async_stop([&](auto status) { stopped.set_value(status); });
+      m->async_stop([&](auto status) {
+        stopped.set_value(status);
+      });
       expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
     };
 
@@ -256,7 +263,9 @@ int main() {
       auto m = f.make_monitor();
       match_registration_error = kIOReturnUnsupported;
       if (error == kIOReturnNoResources) {
-        scan_result = [error] { return error; };
+        scan_result = [error] {
+          return error;
+        };
       } else if (error == kIOReturnNotReadable) {
         unreadable_scanned_service = 102;
       }
@@ -264,7 +273,9 @@ int main() {
       unsigned int matches = 0;
       unsigned int matches_at_completion = 0;
       std::promise<monitor::start_result> started;
-      auto match_subscription = m->connect({.service_matched = [&](auto, auto) { ++matches; }});
+      auto match_subscription = m->connect({.service_matched = [&](auto, auto) {
+        ++matches;
+      }});
       f.with_dispatcher_paused([&] {
         m->async_start([&](auto result) {
           matches_at_completion = matches;
@@ -285,7 +296,9 @@ int main() {
       expect(scans == 1_u);
 
       std::promise<void> shutdown;
-      m->async_shutdown([&] { shutdown.set_value(); });
+      m->async_shutdown([&] {
+        shutdown.set_value();
+      });
       wait(shutdown.get_future());
     }
   };
@@ -304,10 +317,14 @@ int main() {
 
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .service_matched = [](auto, auto) { throw std::runtime_error("fallback match failed"); },
+        .service_matched = [](auto, auto) {
+          throw std::runtime_error("fallback match failed");
+        },
     });
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
 
     auto result = wait(started.get_future());
     expect(result.status == monitor::start_status::degraded);
@@ -316,7 +333,9 @@ int main() {
     expect(wait(exception_reported.get_future()) == "fallback match failed");
 
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
   };
 
@@ -333,9 +352,15 @@ int main() {
 
     auto m = f.make_monitor();
     auto throwing = m->connect({
-        .service_matched = [](auto, auto) { throw std::runtime_error("match handler failed"); },
-        .service_terminated = [](auto) { throw std::runtime_error("termination handler failed"); },
-        .error_occurred = [](const auto&, auto) { throw std::runtime_error("error handler failed"); },
+        .service_matched = [](auto, auto) {
+          throw std::runtime_error("match handler failed");
+        },
+        .service_terminated = [](auto) {
+          throw std::runtime_error("termination handler failed");
+        },
+        .error_occurred = [](const auto&, auto) {
+          throw std::runtime_error("error handler failed");
+        },
     });
 
     using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
@@ -343,14 +368,22 @@ int main() {
     std::vector<registry_id> terminations;
     unsigned int errors = 0;
     auto observer = m->connect({
-        .service_matched = [&](auto id, auto) { matches.push_back(id); },
-        .service_terminated = [&](auto id) { terminations.push_back(id); },
-        .error_occurred = [&](const auto&, auto) { ++errors; },
+        .service_matched = [&](auto id, auto) {
+          matches.push_back(id);
+        },
+        .service_terminated = [&](auto id) {
+          terminations.push_back(id);
+        },
+        .error_occurred = [&](const auto&, auto) {
+          ++errors;
+        },
     });
 
     std::promise<monitor::start_result> started;
     f.with_dispatcher_paused([&] {
-      m->async_start([&](auto result) { started.set_value(result); });
+      m->async_start([&](auto result) {
+        started.set_value(result);
+      });
       f.sync_run_loop();
     });
     expect(wait(started.get_future()).status == monitor::start_status::degraded);
@@ -372,7 +405,9 @@ int main() {
     expect(exceptions == std::vector<std::string>{"error handler failed", "match handler failed", "termination handler failed"});
 
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
   };
 
@@ -389,7 +424,9 @@ int main() {
       match_registration_error = kIOReturnUnsupported;
       auto m = f.make_monitor();
       auto subscription = m->connect({
-          .service_matched = [](auto, auto) { throw std::runtime_error("match handler failed"); },
+          .service_matched = [](auto, auto) {
+            throw std::runtime_error("match handler failed");
+          },
       });
 
       std::promise<monitor::start_result> started;
@@ -408,7 +445,9 @@ int main() {
 
       if (m) {
         std::promise<void> shutdown;
-        m->async_shutdown([&] { shutdown.set_value(); });
+        m->async_shutdown([&] {
+          shutdown.set_value();
+        });
         wait(shutdown.get_future());
       } else {
         f.sync_run_loop();
@@ -426,11 +465,15 @@ int main() {
     auto match_subscription = m->connect({
         .service_matched = [&](auto, auto) {
           ++matches;
-          m->async_shutdown([&] { shutdown.set_value(); });
+          m->async_shutdown([&] {
+            shutdown.set_value();
+          });
         },
     });
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::cancelled);
     wait(shutdown.get_future());
     expect(matches == 1_u);
@@ -476,7 +519,9 @@ int main() {
     expect(registration_used_snapshot);
     expect(scan_used_snapshot);
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
   };
 
@@ -555,12 +600,16 @@ int main() {
 
     fail_notification_port = true;
     std::promise<monitor::start_result> failed_start;
-    m->async_start([&](auto result) { failed_start.set_value(result); });
+    m->async_start([&](auto result) {
+      failed_start.set_value(result);
+    });
     expect(wait(failed_start.get_future()).status == monitor::start_status::failed);
     fail_notification_port = false;
 
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
     observe_notification_registration = {};
     if (!expect(native_match && native_match->callback && native_termination && native_termination->callback)) {
@@ -594,7 +643,9 @@ int main() {
     expect(terminated == std::vector{registry_id(101)});
 
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
   };
 
@@ -602,7 +653,9 @@ int main() {
     fixture f(0, 0);
     auto m = f.make_monitor();
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
 
     std::promise<monitor::stop_status> stopped;
@@ -620,7 +673,9 @@ int main() {
     fixture f(0, 0);
     auto m = f.make_monitor();
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
 
     bool on_dispatcher = false;
@@ -658,21 +713,31 @@ int main() {
     auto capture = std::shared_ptr<std::promise<void>>(&discarded, [](auto* signal) {
       signal->set_value();
     });
-    m->async_start([&, capture](auto) { ++callbacks; });
-    m->async_stop([&, capture](auto) { ++callbacks; });
-    m->async_start([&, capture](auto) { ++callbacks; });
+    m->async_start([&, capture](auto) {
+      ++callbacks;
+    });
+    m->async_stop([&, capture](auto) {
+      ++callbacks;
+    });
+    m->async_start([&, capture](auto) {
+      ++callbacks;
+    });
     capture.reset();
     f.sync_run_loop();
     expect(notification_ports_destroyed == 1_u);
 
-    std::jthread terminate([&] { f.dispatcher->terminate(); });
+    std::jthread terminate([&] {
+      f.dispatcher->terminate();
+    });
     wait(discarded.get_future());
     expect(notification_ports_destroyed == 2_u);
     release.set_value();
     terminate.join();
     f.dispatcher->detach(object_id);
 
-    m->async_start([&](auto) { ++callbacks; });
+    m->async_start([&](auto) {
+      ++callbacks;
+    });
     f.sync_run_loop();
     expect(notification_registrations == 4_u);
     expect(callbacks.load() == 0_u);
@@ -688,8 +753,12 @@ int main() {
       signal->set_value();
     });
     f.with_dispatcher_paused([&] {
-      m->async_start([&, capture](auto) { ++callbacks; });
-      m->async_stop([&, capture](auto) { ++callbacks; });
+      m->async_start([&, capture](auto) {
+        ++callbacks;
+      });
+      m->async_stop([&, capture](auto) {
+        ++callbacks;
+      });
       capture.reset();
       f.sync_run_loop();
       m.reset();
@@ -738,7 +807,9 @@ int main() {
 
       if (!retained) {
         std::promise<void> shutdown;
-        m->async_shutdown([&] { shutdown.set_value(); });
+        m->async_shutdown([&] {
+          shutdown.set_value();
+        });
         wait(shutdown.get_future());
       }
 
@@ -813,7 +884,9 @@ int main() {
     fixture f(0, 0);
     auto m = f.make_monitor();
     std::promise<void> shutdown;
-    const monitor::shutdown_completion_handler on_shutdown = [&] { shutdown.set_value(); };
+    const monitor::shutdown_completion_handler on_shutdown = [&] {
+      shutdown.set_value();
+    };
     m->async_shutdown(on_shutdown);
     wait(shutdown.get_future());
     expect(static_cast<bool>(on_shutdown));
@@ -962,7 +1035,9 @@ int main() {
       run_loop_ready->get_future().wait();
 
       std::promise<void> dispatcher_ready;
-      f.dispatcher->enqueue(dispatcher_barrier, [&] { dispatcher_ready.set_value(); });
+      f.dispatcher->enqueue(dispatcher_barrier, [&] {
+        dispatcher_ready.set_value();
+      });
       dispatcher_ready.get_future().wait();
       released = true;
     });
@@ -978,7 +1053,9 @@ int main() {
     f.with_dispatcher_paused([&] {
       m->async_start();
       f.sync_run_loop();
-      m->async_stop([&, capture](auto status) { stop_result = status; });
+      m->async_stop([&, capture](auto status) {
+        stop_result = status;
+      });
       capture.reset();
       m->async_shutdown([&] {
         completed_on_dispatcher = f.dispatcher->dispatcher_thread();
@@ -1014,8 +1091,12 @@ int main() {
     std::promise<bool> completed;
 
     f.with_dispatcher_paused([&] {
-      m->async_shutdown([] { throw std::runtime_error("first shutdown handler failed"); });
-      m->async_shutdown([&] { completed.set_value(f.dispatcher->dispatcher_thread()); });
+      m->async_shutdown([] {
+        throw std::runtime_error("first shutdown handler failed");
+      });
+      m->async_shutdown([&] {
+        completed.set_value(f.dispatcher->dispatcher_thread());
+      });
       f.sync_run_loop();
     });
 
@@ -1053,8 +1134,12 @@ int main() {
     expect(completed_on_dispatcher);
     expect(completion_kept_capture);
     expect(!m->connect({.service_matched = match_handler}).connected());
-    m->async_start([&](auto) { ++late_matches; });
-    m->async_stop([&](auto) { ++late_matches; });
+    m->async_start([&](auto) {
+      ++late_matches;
+    });
+    m->async_stop([&](auto) {
+      ++late_matches;
+    });
     f.sync_run_loop();
     f.with_dispatcher_paused([] {});
     expect(notification_registrations == 0_u);
@@ -1069,15 +1154,21 @@ int main() {
       run_loop = f.run_loop;
       auto m = f.make_monitor();
       std::promise<monitor::start_result> started;
-      m->async_start([&](auto result) { started.set_value(result); });
+      m->async_start([&](auto result) {
+        started.set_value(result);
+      });
       expect(wait(started.get_future()).status == monitor::start_status::started);
       std::promise<monitor::stop_status> stopped;
-      m->async_stop([&](auto status) { stopped.set_value(status); });
+      m->async_stop([&](auto status) {
+        stopped.set_value(status);
+      });
       expect(wait(stopped.get_future()) == monitor::stop_status::stopped);
       expect(notification_ports_destroyed == 1_u);
 
       std::promise<void> shutdown;
-      m->async_shutdown([&] { shutdown.set_value(); });
+      m->async_shutdown([&] {
+        shutdown.set_value();
+      });
       wait(shutdown.get_future());
       f.run_loop->terminate();
       f.dispatcher->terminate();
@@ -1143,7 +1234,9 @@ int main() {
       fixture f(0, 1);
       unsigned int matches = 0;
       auto m = f.make_monitor();
-      auto match_subscription = m->connect({.service_matched = [&](auto, auto) { ++matches; }});
+      auto match_subscription = m->connect({.service_matched = [&](auto, auto) {
+        ++matches;
+      }});
 
       f.with_dispatcher_paused([&] {
         m->async_start();
@@ -1166,7 +1259,9 @@ int main() {
     fixture f(0, 0);
     unsigned int errors = 0;
     auto m = f.make_monitor();
-    auto error_subscription = m->connect({.error_occurred = [&](const auto&, auto) { ++errors; }});
+    auto error_subscription = m->connect({.error_occurred = [&](const auto&, auto) {
+      ++errors;
+    }});
     scan_result = [&] {
       m->async_stop();
       f.sync_run_loop();
@@ -1181,7 +1276,9 @@ int main() {
     expect(notification_ports_destroyed == 1_u);
     expect(errors == 0_u);
 
-    scan_result = [] { return kIOReturnError; };
+    scan_result = [] {
+      return kIOReturnError;
+    };
     f.with_dispatcher_paused([&] {
       m->async_start();
       f.sync_run_loop();
@@ -1194,7 +1291,9 @@ int main() {
     fixture f(3, 2);
     std::vector<pqrs::osx::iokit_registry_entry_id::value_t> terminated_ids;
     auto m = f.make_monitor();
-    auto termination_subscription = m->connect({.service_terminated = [&](auto id) { terminated_ids.push_back(id); }});
+    auto termination_subscription = m->connect({.service_terminated = [&](auto id) {
+      terminated_ids.push_back(id);
+    }});
 
     f.with_dispatcher_paused([&] {
       m->async_start();
@@ -1211,7 +1310,9 @@ int main() {
     auto m = f.make_monitor();
     using registry_id = pqrs::osx::iokit_registry_entry_id::value_t;
     std::vector<registry_id> terminated;
-    auto termination_subscription = m->connect({.service_terminated = [&](auto id) { terminated.push_back(id); }});
+    auto termination_subscription = m->connect({.service_terminated = [&](auto id) {
+      terminated.push_back(id);
+    }});
     unreadable_scanned_service = 102;
     f.with_dispatcher_paused([&] {
       m->async_start();
@@ -1222,7 +1323,10 @@ int main() {
       f.with_dispatcher_paused([&] {
         scanned_services = services;
         unreadable_scanned_service = unreadable;
-        scan_result = enumeration_fails ? std::function<kern_return_t()>([] { return kIOReturnNoResources; }) : nullptr;
+        scan_result = enumeration_fails ? std::function<kern_return_t()>([] {
+          return kIOReturnNoResources;
+        })
+                                        : nullptr;
         f.clock->set_now(f.clock->now() + 3s);
       });
       f.with_dispatcher_paused([] {});
@@ -1250,7 +1354,9 @@ int main() {
     expect(scans == 11_u);
 
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
   };
 
@@ -1301,14 +1407,20 @@ int main() {
           connected_after_disconnect = later.connected();
         },
     });
-    later = m->connect({.service_matched = [&](auto, auto) { ++later_calls; }});
+    later = m->connect({.service_matched = [&](auto, auto) {
+      ++later_calls;
+    }});
     expect(later.connected());
 
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
 
     expect(first_calls == 2_u);
@@ -1322,18 +1434,26 @@ int main() {
     unsigned int calls = 0;
     expect(!m->connect({}).connected());
     {
-      const monitor::handlers callbacks{.service_matched = [&](auto, auto) { ++calls; }};
+      const monitor::handlers callbacks{.service_matched = [&](auto, auto) {
+        ++calls;
+      }};
       auto subscription = m->connect(callbacks);
       expect(subscription.connected());
       expect(static_cast<bool>(callbacks.service_matched));
     }
 
-    auto active_subscription = m->connect({.service_matched = [&](auto, auto) { ++calls; }});
+    auto active_subscription = m->connect({.service_matched = [&](auto, auto) {
+      ++calls;
+    }});
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
 
     expect(calls == 2_u);
@@ -1351,10 +1471,14 @@ int main() {
     });
 
     std::promise<monitor::start_result> started;
-    m->async_start([&](auto result) { started.set_value(result); });
+    m->async_start([&](auto result) {
+      started.set_value(result);
+    });
     expect(wait(started.get_future()).status == monitor::start_status::started);
     std::promise<void> shutdown;
-    m->async_shutdown([&] { shutdown.set_value(); });
+    m->async_shutdown([&] {
+      shutdown.set_value();
+    });
     wait(shutdown.get_future());
 
     expect(counts == std::vector{1u, 2u});
@@ -1374,7 +1498,9 @@ int main() {
           }
         },
     });
-    auto later_subscription = m->connect({.service_matched = [&](auto, auto) { ++later_matches; }});
+    auto later_subscription = m->connect({.service_matched = [&](auto, auto) {
+      ++later_matches;
+    }});
     m->async_start();
 
     wait(destroyed.get_future());
@@ -1396,7 +1522,9 @@ int main() {
       }
     };
     auto subscription = m->connect({
-        .service_matched = [&](auto, auto) { ++matches; },
+        .service_matched = [&](auto, auto) {
+          ++matches;
+        },
         .service_terminated = on_termination,
     });
     m->async_start();

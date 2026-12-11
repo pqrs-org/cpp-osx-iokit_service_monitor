@@ -32,16 +32,22 @@ int main() {
 
       using service_monitor = pqrs::osx::iokit_service_monitor;
       std::promise<service_monitor::start_result> started;
-      monitor->async_start([&](auto result) { started.set_value(result); });
+      monitor->async_start([&](auto result) {
+        started.set_value(result);
+      });
       auto start_result = started.get_future().get();
       expect((start_result.status == service_monitor::start_status::failed) == start_result.setup_error.has_value());
 
       std::promise<service_monitor::stop_status> stopped;
-      monitor->async_stop([&](auto status) { stopped.set_value(status); });
+      monitor->async_stop([&](auto status) {
+        stopped.set_value(status);
+      });
       expect(stopped.get_future().get() == service_monitor::stop_status::stopped);
 
       std::promise<bool> shut_down;
-      monitor->async_shutdown([&] { shut_down.set_value(dispatcher->dispatcher_thread()); });
+      monitor->async_shutdown([&] {
+        shut_down.set_value(dispatcher->dispatcher_thread());
+      });
       expect(shut_down.get_future().get());
     }
 

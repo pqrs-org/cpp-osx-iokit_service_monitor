@@ -53,7 +53,10 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
     return notifications_->connect([weak = weak_from_this(), callbacks = retain_handler(stored)](const notification& event, std::exception_ptr& first_error) {
       if (auto self = weak.lock(); self && self->active_.load()) {
         try {
-          std::visit([&](const auto& payload) { payload.deliver(*callbacks); }, event);
+          std::visit([&](const auto& payload) {
+            payload.deliver(*callbacks);
+          },
+                     event);
         } catch (...) {
           if (!first_error) {
             first_error = std::current_exception();

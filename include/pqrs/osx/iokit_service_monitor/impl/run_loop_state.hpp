@@ -115,7 +115,9 @@ struct iokit_service_monitor::run_loop_state final : std::enable_shared_from_thi
     }
 
     complete_after_dispatch(completion, stop_status::stopped, stop_status::cancelled,
-                            [](dispatcher_state& output, stop_status&) { output.stop(); });
+                            [](dispatcher_state& output, stop_status&) {
+                              output.stop();
+                            });
   }
 
   void dispose() {
@@ -150,7 +152,9 @@ private:
 
   void finish_start(start_result result, const std::shared_ptr<start_completion_handler>& completion) {
     complete_after_dispatch(completion, result, start_result{start_status::cancelled},
-                            [](dispatcher_state& output, start_result& result) { output.finish_start(result); });
+                            [](dispatcher_state& output, start_result& result) {
+                              output.finish_start(result);
+                            });
   }
 
   template <typename Handler, typename Result, typename Task>
