@@ -8,6 +8,7 @@
   "pqrs_osx_iokit_types",
   "pqrs_osx_kern_return",
   "pqrs_signal_slot",
+  "pqrs_thread_wait",
   "type_safe",
   "ut"
 ]

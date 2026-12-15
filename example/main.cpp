@@ -1,3 +1,4 @@
+#include <pqrs/thread_wait.hpp>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <csignal>
 #include <pqrs/osx/autorelease_pool.hpp>

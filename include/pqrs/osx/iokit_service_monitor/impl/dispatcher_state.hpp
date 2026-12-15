@@ -15,9 +15,9 @@
 #include <variant>
 
 namespace pqrs::osx {
-struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispatcher_client,
+struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_client,
                                                        std::enable_shared_from_this<dispatcher_state> {
-  dispatcher::extra::dispatcher_client_constructor_exception_guard guard_{*this};
+  dispatcher::dispatcher_client_constructor_exception_guard guard_{*this};
 
   dispatcher_state(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
                    CFDictionaryRef _Nonnull matching_dictionary)
@@ -31,12 +31,7 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::extra::dispat
   }
 
   [[nodiscard]] bool available() const {
-    // Reattaching an existing ID is idempotent. A terminating dispatcher
-    // rejects it even if it still owns queued functions for this client.
-    if (auto dispatcher = weak_dispatcher_.lock()) {
-      return dispatcher->attach(object_id_);
-    }
-    return false;
+    return attached();
   }
 
   signal_slot::scoped_connection connect(handlers& callbacks) {
