@@ -183,7 +183,7 @@ struct fixture final {
 
   auto make_monitor() const {
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
-    return std::make_unique<monitor>(dispatcher, run_loop, *matching);
+    return monitor::make(dispatcher, run_loop, *matching);
   }
 
   auto sync_run_loop() const {
@@ -226,6 +226,15 @@ struct fixture final {
 int main() {
   using namespace boost::ut;
   using namespace boost::ut::literals;
+
+  "make rejects missing or invalid matching dictionaries"_test = [] {
+    fixture f(0, 0);
+    expect(!monitor::make(f.dispatcher, f.run_loop, nullptr));
+
+    auto invalid = pqrs::cf::adopt_cf_ptr(CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+    CFDictionarySetValue(*invalid, CFSTR("invalid"), kCFNull);
+    expect(!monitor::make(f.dispatcher, f.run_loop, *invalid));
+  };
 
   "start completion reports successful, degraded, and failed registration"_test = [] {
     fixture f(0, 0);
@@ -502,7 +511,7 @@ int main() {
     CFDictionarySetValue(*properties, CFSTR("name"), *name);
     CFDictionarySetValue(*input, CFSTR("properties"), *properties);
     CFDictionarySetValue(*input, CFSTR("class"), CFSTR("original"));
-    auto m = std::make_unique<monitor>(f.dispatcher, f.run_loop, *input);
+    auto m = monitor::make(f.dispatcher, f.run_loop, *input);
 
     auto matches_original = [](CFDictionaryRef dictionary) {
       auto nested = static_cast<CFDictionaryRef>(CFDictionaryGetValue(dictionary, CFSTR("properties")));

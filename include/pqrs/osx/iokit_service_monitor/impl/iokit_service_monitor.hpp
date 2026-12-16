@@ -5,26 +5,27 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <CoreFoundation/CFPropertyList.h>
-#include <new>
 #include <pqrs/osx/iokit_service_monitor/impl/dispatcher_state.hpp>
 #include <pqrs/osx/iokit_service_monitor/impl/run_loop_state.hpp>
-#include <stdexcept>
 
 namespace pqrs::osx {
-inline iokit_service_monitor::iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                                                    pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
-                                                    CFDictionaryRef _Nonnull matching_dictionary)
-    : iokit_service_monitor(std::move(weak_dispatcher), run_loop_thread, [matching_dictionary] {
-        if (!CFPropertyListIsValid(matching_dictionary, kCFPropertyListBinaryFormat_v1_0)) {
-          throw std::invalid_argument("The IOKit matching dictionary must be a property list.");
-        }
-        auto snapshot = cf::adopt_cf_ptr(static_cast<CFDictionaryRef>(
-            CFPropertyListCreateDeepCopy(kCFAllocatorDefault, matching_dictionary, kCFPropertyListImmutable)));
-        if (!snapshot) {
-          throw std::bad_alloc();
-        }
-        return snapshot;
-      }()) {
+inline std::unique_ptr<iokit_service_monitor> iokit_service_monitor::make(
+    std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
+    pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
+    CFDictionaryRef _Nullable matching_dictionary) {
+  if (!matching_dictionary ||
+      !CFPropertyListIsValid(matching_dictionary, kCFPropertyListBinaryFormat_v1_0)) {
+    return nullptr;
+  }
+
+  auto snapshot = cf::adopt_cf_ptr(static_cast<CFDictionaryRef>(
+      CFPropertyListCreateDeepCopy(kCFAllocatorDefault, matching_dictionary, kCFPropertyListImmutable)));
+  if (!snapshot) {
+    return nullptr;
+  }
+
+  return std::unique_ptr<iokit_service_monitor>(
+      new iokit_service_monitor(std::move(weak_dispatcher), run_loop_thread, std::move(snapshot)));
 }
 
 inline iokit_service_monitor::iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,

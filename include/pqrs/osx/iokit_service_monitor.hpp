@@ -90,12 +90,13 @@ public:
   // In that situation, cf::run_loop_thread terminates the process to avoid hanging indefinitely.
   // If monitor owned its own cf::run_loop_thread, repeated monitor construction would also repeatedly expose that failure path.
   // For that reason, cf::run_loop_thread is injected from the outside.
-  // Matching criteria must form a property list and remain unchanged during
-  // construction. The monitor takes an immutable deep copy and throws
-  // std::invalid_argument if the dictionary is not a property list.
-  iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                        pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
-                        CFDictionaryRef _Nonnull matching_dictionary);
+  // Take an immutable copy of the matching criteria. Return nullptr if the
+  // dictionary is null, is not a property list, or cannot be copied.
+  // Standard C++ allocation failures can still throw.
+  [[nodiscard]] static std::unique_ptr<iokit_service_monitor> make(
+      std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
+      pqrs::not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
+      CFDictionaryRef _Nullable matching_dictionary);
 
   // Destruction disables delivery and schedules native cleanup without
   // waiting for it. Before stopping either injected worker, complete

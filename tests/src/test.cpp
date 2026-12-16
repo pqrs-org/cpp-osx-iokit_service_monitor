@@ -19,11 +19,12 @@ int main() {
       auto matching_dictionary = IOServiceNameMatching("IOHIDEventDriver");
       expect(matching_dictionary);
 
-      auto monitor = std::make_shared<pqrs::osx::iokit_service_monitor>(dispatcher,
-                                                                        run_loop_thread,
-                                                                        matching_dictionary);
+      auto monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
+                                                            run_loop_thread,
+                                                            matching_dictionary);
 
       CFRelease(matching_dictionary);
+      expect(static_cast<bool>(monitor));
 
       auto subscription = monitor->connect({
           .service_matched = [](auto, auto) {},

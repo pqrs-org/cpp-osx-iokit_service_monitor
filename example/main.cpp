@@ -1,8 +1,8 @@
-#include <pqrs/thread_wait.hpp>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <csignal>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
+#include <pqrs/thread_wait.hpp>
 
 namespace {
 auto global_wait = pqrs::make_thread_wait();
@@ -22,9 +22,15 @@ int main() {
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
 
   if (auto matching_dictionary = IOServiceMatching(kIOHIDDeviceKey)) {
-    auto service_monitor = std::make_unique<pqrs::osx::iokit_service_monitor>(dispatcher,
-                                                                              run_loop_thread,
-                                                                              matching_dictionary);
+    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
+                                                                  run_loop_thread,
+                                                                  matching_dictionary);
+    CFRelease(matching_dictionary);
+    if (!service_monitor) {
+      run_loop_thread->terminate();
+      dispatcher->terminate();
+      return 1;
+    }
 
     const auto on_match = [](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
@@ -64,8 +70,6 @@ int main() {
       shutdown->notify();
     });
     shutdown->wait_notice();
-
-    CFRelease(matching_dictionary);
   }
 
   run_loop_thread->terminate();
