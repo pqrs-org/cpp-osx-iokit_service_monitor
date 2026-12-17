@@ -7,9 +7,10 @@ int main() {
   using namespace boost::ut::literals;
 
   "iokit_service_monitor stress testing"_test = [] {
+    pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+        pqrs::cf::run_loop_thread::failure_policy::exit);
     auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source);
-    auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>();
 
     for (int i = 0; i < 10000; ++i) {
       if (i % 100 == 0) {
@@ -20,7 +21,6 @@ int main() {
       expect(matching_dictionary);
 
       auto monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                            run_loop_thread,
                                                             matching_dictionary);
 
       CFRelease(matching_dictionary);
@@ -54,11 +54,9 @@ int main() {
 
     std::cout << std::endl;
 
-    run_loop_thread->terminate();
-    run_loop_thread = nullptr;
-
     dispatcher->terminate();
     dispatcher = nullptr;
+    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
   };
 
   return 0;

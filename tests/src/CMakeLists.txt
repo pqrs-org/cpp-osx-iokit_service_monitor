@@ -12,18 +12,25 @@ add_link_options(-fsanitize=address)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../../include)
 include_directories(SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../../vendor/vendor/include)
 
-project (test)
+project (test LANGUAGES C CXX OBJC)
+
+set(AUTORELEASE_POOL_IMPL
+  ${CMAKE_CURRENT_LIST_DIR}/../../vendor/vendor/src/pqrs/osx/autorelease_pool/PQRSOSXAutoreleasePoolImpl.m
+)
+set_source_files_properties(${AUTORELEASE_POOL_IMPL} PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
 
 add_executable(
   test
   test.cpp
+  ${AUTORELEASE_POOL_IMPL}
 )
 
 target_link_libraries(
   test
   "-framework CoreFoundation"
+  "-framework Foundation"
   "-framework IOKit"
 )
 
-add_executable(lifetime_test lifetime_test.cpp)
-target_link_libraries(lifetime_test "-framework CoreFoundation" "-framework IOKit")
+add_executable(lifetime_test lifetime_test.cpp ${AUTORELEASE_POOL_IMPL})
+target_link_libraries(lifetime_test "-framework CoreFoundation" "-framework Foundation" "-framework IOKit")

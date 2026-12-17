@@ -17,18 +17,16 @@ int main() {
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(
       time_source,
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
-  auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>(
-      pqrs::cf::run_loop_thread::failure_policy::abort,
-      pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
+  pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+      pqrs::cf::run_loop_thread::failure_policy::exit);
 
   if (auto matching_dictionary = IOServiceMatching(kIOHIDDeviceKey)) {
     auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                                  run_loop_thread,
                                                                   matching_dictionary);
     CFRelease(matching_dictionary);
     if (!service_monitor) {
-      run_loop_thread->terminate();
       dispatcher->terminate();
+      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
       return 1;
     }
 
@@ -72,11 +70,9 @@ int main() {
     shutdown->wait_notice();
   }
 
-  run_loop_thread->terminate();
-  run_loop_thread = nullptr;
-
   dispatcher->terminate();
   dispatcher = nullptr;
+  pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
 
   std::cout << "finished" << std::endl;
 

@@ -15,6 +15,7 @@ cpp-osx-iokit_service_monitor depends the following classes.
 - [pqrs::cf::run_loop_thread](https://github.com/pqrs-org/cpp-cf-run_loop_thread)
 - [pqrs::dispatcher](https://github.com/pqrs-org/cpp-dispatcher)
 - [pqrs::gsl](https://github.com/pqrs-org/cpp-gsl)
+- [pqrs::osx::autorelease_pool](https://github.com/pqrs-org/cpp-osx-autorelease_pool)
 - [pqrs::osx::iokit_iterator](https://github.com/pqrs-org/cpp-osx-iokit_iterator)
 - [pqrs::osx::iokit_object_ptr](https://github.com/pqrs-org/cpp-osx-iokit_object_ptr)
 - [pqrs::osx::iokit_registry_entry](https://github.com/pqrs-org/cpp-osx-iokit_registry_entry)
@@ -26,6 +27,7 @@ cpp-osx-iokit_service_monitor depends the following classes.
 ## Install
 
 Copy `include/pqrs` and `vendor/vendor/include` directories into your include directory.
+Compile and link `vendor/vendor/src/pqrs/osx/autorelease_pool/PQRSOSXAutoreleasePoolImpl.m` without ARC.
 
 ## Refreshing vendored dependencies
 
