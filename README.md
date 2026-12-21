@@ -14,14 +14,12 @@ cpp-osx-iokit_service_monitor depends the following classes.
 
 - [pqrs::cf::run_loop_thread](https://github.com/pqrs-org/cpp-cf-run_loop_thread)
 - [pqrs::dispatcher](https://github.com/pqrs-org/cpp-dispatcher)
-- [pqrs::gsl](https://github.com/pqrs-org/cpp-gsl)
 - [pqrs::osx::autorelease_pool](https://github.com/pqrs-org/cpp-osx-autorelease_pool)
 - [pqrs::osx::iokit_iterator](https://github.com/pqrs-org/cpp-osx-iokit_iterator)
 - [pqrs::osx::iokit_object_ptr](https://github.com/pqrs-org/cpp-osx-iokit_object_ptr)
 - [pqrs::osx::iokit_registry_entry](https://github.com/pqrs-org/cpp-osx-iokit_registry_entry)
 - [pqrs::osx::iokit_types](https://github.com/pqrs-org/cpp-osx-iokit_types)
 - [pqrs::osx::kern_return](https://github.com/pqrs-org/cpp-osx-kern_return)
-- [pqrs::signal_slot](https://github.com/pqrs-org/cpp-signal_slot)
 - [type_safe](https://github.com/foonathan/type_safe)
 
 ## Install

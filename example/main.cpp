@@ -21,15 +21,6 @@ int main() {
       pqrs::cf::run_loop_thread::failure_policy::exit);
 
   if (auto matching_dictionary = IOServiceMatching(kIOHIDDeviceKey)) {
-    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                                  matching_dictionary);
-    CFRelease(matching_dictionary);
-    if (!service_monitor) {
-      dispatcher->terminate();
-      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
-      return 1;
-    }
-
     const auto on_match = [](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
 
@@ -53,21 +44,21 @@ int main() {
       std::cerr << "error_occurred " << message << " " << result << std::endl;
     };
 
-    auto subscription = service_monitor->connect({
-        .service_matched = on_match,
-        .service_terminated = on_termination,
-        .error_occurred = on_error,
-    });
-
-    service_monitor->async_start();
+    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher, matching_dictionary, {
+                                                                                                       .service_matched = on_match,
+                                                                                                       .service_terminated = on_termination,
+                                                                                                       .error_occurred = on_error,
+                                                                                                   });
+    CFRelease(matching_dictionary);
+    if (!service_monitor) {
+      dispatcher->terminate();
+      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
+      return 1;
+    }
 
     global_wait->wait_notice();
 
-    auto shutdown = pqrs::make_thread_wait();
-    service_monitor->async_shutdown([shutdown] {
-      shutdown->notify();
-    });
-    shutdown->wait_notice();
+    service_monitor.reset();
   }
 
   dispatcher->terminate();

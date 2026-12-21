@@ -1,5 +1,4 @@
 #include <boost/ut.hpp>
-#include <future>
 #include <pqrs/osx/iokit_service_monitor.hpp>
 
 int main() {
@@ -21,35 +20,16 @@ int main() {
       expect(matching_dictionary);
 
       auto monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                            matching_dictionary);
+                                                            matching_dictionary,
+                                                            {
+                                                                .service_matched = [](auto, auto) {},
+                                                                .service_terminated = [](auto) {},
+                                                            });
 
       CFRelease(matching_dictionary);
       expect(static_cast<bool>(monitor));
 
-      auto subscription = monitor->connect({
-          .service_matched = [](auto, auto) {},
-          .service_terminated = [](auto) {},
-      });
-
-      using service_monitor = pqrs::osx::iokit_service_monitor;
-      std::promise<service_monitor::start_result> started;
-      monitor->async_start([&](auto result) {
-        started.set_value(result);
-      });
-      auto start_result = started.get_future().get();
-      expect((start_result.status == service_monitor::start_status::failed) == start_result.setup_error.has_value());
-
-      std::promise<service_monitor::stop_status> stopped;
-      monitor->async_stop([&](auto status) {
-        stopped.set_value(status);
-      });
-      expect(stopped.get_future().get() == service_monitor::stop_status::stopped);
-
-      std::promise<bool> shut_down;
-      monitor->async_shutdown([&] {
-        shut_down.set_value(dispatcher->dispatcher_thread());
-      });
-      expect(shut_down.get_future().get());
+      monitor.reset();
     }
 
     std::cout << std::endl;
