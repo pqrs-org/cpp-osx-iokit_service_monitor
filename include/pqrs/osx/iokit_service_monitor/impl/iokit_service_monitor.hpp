@@ -70,18 +70,20 @@ inline iokit_service_monitor::~iokit_service_monitor() {
     std::condition_variable condition;
     bool done{false};
   };
-  auto completion = std::make_shared<completion_state>();
+  completion_state completion;
+  // The wait below keeps completion alive until the block is done with it.
+  auto completion_ptr = &completion;
   state->run_loop_thread().enqueue(^{
     state->dispose();
     {
-      std::lock_guard lock(completion->mutex);
-      completion->done = true;
+      std::lock_guard lock(completion_ptr->mutex);
+      completion_ptr->done = true;
+      completion_ptr->condition.notify_one();
     }
-    completion->condition.notify_one();
   });
-  std::unique_lock lock(completion->mutex);
-  completion->condition.wait(lock, [&] {
-    return completion->done;
+  std::unique_lock lock(completion.mutex);
+  completion.condition.wait(lock, [&] {
+    return completion.done;
   });
 }
 } // namespace pqrs::osx

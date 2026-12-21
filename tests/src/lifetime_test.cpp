@@ -314,6 +314,33 @@ int main(int argc, char* argv[]) {
     expect(notification_registrations == 2_u);
   };
 
+  "failed notification registration retries without restarting the scan timer"_test = [] {
+    fixture f(0, 0);
+    termination_registration_error = kIOReturnUnsupported;
+    std::promise<void> failed;
+    std::promise<void> registered;
+    observe_notification_registration = [&](bool is_match, auto) {
+      if (!is_match) {
+        registered.set_value();
+      }
+    };
+    auto m = f.make_monitor({.error_occurred = [&](const auto&, auto result) {
+      if (result.get() == kIOReturnUnsupported) {
+        failed.set_value();
+      }
+    }});
+    wait(failed.get_future());
+    f.with_dispatcher_paused([] {});
+    expect(scans == 1_u);
+
+    f.clock->set_now(pqrs::dispatcher::time_point(1s));
+    f.run_loop->enqueue(^{ termination_registration_error.reset(); });
+    f.sync_run_loop();
+    wait(registered.get_future());
+    f.with_dispatcher_paused([] {});
+    expect(scans == 1_u);
+  };
+
   "destruction cancels a pending start retry"_test = [] {
     fixture f(0, 0);
     fail_notification_port = true;

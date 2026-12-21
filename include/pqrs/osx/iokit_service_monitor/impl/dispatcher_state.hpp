@@ -49,7 +49,9 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
   }
 
   void finish_start(bool needs_fallback_scan) {
-    start_scan_timer(!needs_fallback_scan);
+    if (!scan_timer_.enabled()) {
+      start_scan_timer(!needs_fallback_scan);
+    }
     if (needs_fallback_scan) {
       scan();
     }
@@ -168,7 +170,6 @@ private:
                                                  *matching_dictionary_,
                                                  &it);
     if (!r) {
-      scan_error = r;
       // A failed enumeration gives no evidence of absence and breaks the streak.
       for (auto& [id, misses] : consecutive_scan_misses_) {
         misses = 0;
@@ -235,6 +236,10 @@ private:
   bool scan_on_next_tick_{true};
 
   handlers callbacks_;
+
+  // Declare the timer after all potentially throwing members. On construction
+  // failure guard_ detaches before the timer is destroyed; on normal destruction
+  // ~dispatcher_state detaches before member destruction.
   dispatcher::extra::timer scan_timer_{*this};
 };
 } // namespace pqrs::osx

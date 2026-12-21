@@ -61,6 +61,7 @@ public:
     }
 
     bool needs_fallback_scan = false;
+    bool needs_registration_retry = false;
 
     // kIOMatchedNotification
 
@@ -79,6 +80,7 @@ public:
         matched_callback(make_services(matched_notification_));
       } else {
         needs_fallback_scan = true;
+        needs_registration_retry = true;
         dispatcher_state_.post([r](dispatcher_state& output) {
           output.report_error("IOServiceAddMatchingNotification is failed.", r);
         });
@@ -101,6 +103,7 @@ public:
         terminated_notification_ = adopt_iokit_iterator(it);
         terminated_callback(make_services(terminated_notification_));
       } else {
+        needs_registration_retry = true;
         dispatcher_state_.post([r](dispatcher_state& output) {
           output.report_error("IOServiceAddMatchingNotification is failed.", r);
         });
@@ -112,6 +115,10 @@ public:
         }) &&
         dispatcher_state_.active_.load()) {
       dispose();
+      return;
+    }
+    if (needs_registration_retry) {
+      schedule_start_retry();
     }
   }
 

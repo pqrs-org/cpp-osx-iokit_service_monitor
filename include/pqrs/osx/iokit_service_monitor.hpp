@@ -58,11 +58,12 @@ public:
       CFDictionaryRef _Nullable matching_dictionary,
       handlers callbacks);
 
-  // Destruction disables delivery, waits for native cleanup on the run loop,
-  // and detaches from the dispatcher before destroying handlers and other
-  // client state. Destroying on the run loop or from a notification callback
-  // aborts. Destroy the monitor before stopping the dispatcher or shared run
-  // loop.
+  // Destruction marks delivery inactive, waits for native cleanup on the run
+  // loop, then detaches before destroying handlers and other client
+  // state. Dispatcher work already in progress may call a handler during
+  // cleanup; detach waits for it before destruction returns.
+  // Destroying on the run loop or from a notification callback aborts. Destroy
+  // the monitor before stopping the dispatcher or shared run loop.
   ~iokit_service_monitor();
 
 private:
