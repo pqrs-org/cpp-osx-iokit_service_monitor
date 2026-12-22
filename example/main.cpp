@@ -1,17 +1,21 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
-#include <pqrs/thread_wait.hpp>
-
-namespace {
-auto global_wait = pqrs::make_thread_wait();
-}
+#include <pthread.h>
 
 int main() {
-  std::signal(SIGINT, [](int) {
-    global_wait->notify();
-  });
+  // Worker threads inherit this mask. Handle SIGINT on the main thread so
+  // shutdown can safely wait for callbacks and release the monitor.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+    std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
+    return EXIT_FAILURE;
+  }
 
   auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(
@@ -20,6 +24,7 @@ int main() {
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::exit);
 
+  int wait_error = 0;
   if (auto matching_dictionary = IOServiceMatching(kIOHIDDeviceKey)) {
     const auto on_match = [](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
@@ -56,7 +61,11 @@ int main() {
       return 1;
     }
 
-    global_wait->wait_notice();
+    int received_signal = 0;
+    wait_error = sigwait(&signals, &received_signal);
+    if (wait_error != 0) {
+      std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
+    }
 
     service_monitor.reset();
   }
@@ -67,5 +76,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return 0;
+  return wait_error == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
