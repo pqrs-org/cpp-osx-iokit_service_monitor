@@ -35,6 +35,12 @@ public:
     error_handler error_occurred{};
   };
 
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    CFDictionaryRef _Nullable matching_dictionary{nullptr};
+    iokit_service_monitor::handlers handlers{};
+  };
+
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 
   // Initialize once before creating monitors, then terminate after all monitors
@@ -53,10 +59,7 @@ public:
   // These handlers belong to the monitor and run on the dispatcher. If one
   // throws, the exception reaches the dispatcher's execution wrapper.
   // Callbacks may begin before make returns.
-  [[nodiscard]] static std::unique_ptr<iokit_service_monitor> make(
-      std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-      CFDictionaryRef _Nullable matching_dictionary,
-      handlers callbacks);
+  [[nodiscard]] static std::unique_ptr<iokit_service_monitor> make(make_parameters parameters);
 
   // Destruction marks delivery inactive, waits for native cleanup on the run
   // loop, then detaches before destroying handlers and other client
@@ -69,10 +72,8 @@ public:
 private:
   struct run_loop_state;
 
-  iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                        detail::iokit_service_monitor_shared_run_loop_thread::lease run_loop_lease,
-                        cf::cf_ptr<CFDictionaryRef> matching_dictionary,
-                        handlers callbacks);
+  iokit_service_monitor(std::unique_ptr<dispatcher_state> dispatcher_state,
+                        std::unique_ptr<run_loop_state> run_loop_state) noexcept;
 
   [[nodiscard]] static std::vector<iokit_registry_entry> make_services(const iokit_iterator& iterator);
 

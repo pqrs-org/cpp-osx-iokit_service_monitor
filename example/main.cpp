@@ -49,11 +49,15 @@ int main() {
       std::cerr << "error_occurred " << message << " " << result << std::endl;
     };
 
-    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher, matching_dictionary, {
-                                                                                                       .service_matched = on_match,
-                                                                                                       .service_terminated = on_termination,
-                                                                                                       .error_occurred = on_error,
-                                                                                                   });
+    auto service_monitor = pqrs::osx::iokit_service_monitor::make({
+        .dispatcher = dispatcher,
+        .matching_dictionary = matching_dictionary,
+        .handlers = {
+            .service_matched = on_match,
+            .service_terminated = on_termination,
+            .error_occurred = on_error,
+        },
+    });
     CFRelease(matching_dictionary);
     if (!service_monitor) {
       dispatcher->terminate();

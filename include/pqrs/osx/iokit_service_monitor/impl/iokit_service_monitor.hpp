@@ -19,10 +19,12 @@ inline void iokit_service_monitor::terminate_shared_run_loop_thread() {
   detail::iokit_service_monitor_shared_run_loop_thread::instance().terminate();
 }
 
-inline std::unique_ptr<iokit_service_monitor> iokit_service_monitor::make(
-    std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-    CFDictionaryRef _Nullable matching_dictionary,
-    handlers callbacks) {
+inline std::unique_ptr<iokit_service_monitor> iokit_service_monitor::make(make_parameters parameters) {
+  auto dispatcher = parameters.dispatcher.lock();
+  if (!dispatcher) {
+    return nullptr;
+  }
+  auto matching_dictionary = parameters.matching_dictionary;
   if (!matching_dictionary ||
       !CFPropertyListIsValid(matching_dictionary, kCFPropertyListBinaryFormat_v1_0)) {
     return nullptr;
@@ -39,22 +41,24 @@ inline std::unique_ptr<iokit_service_monitor> iokit_service_monitor::make(
     return nullptr;
   }
 
-  auto monitor = std::unique_ptr<iokit_service_monitor>(
-      new iokit_service_monitor(std::move(weak_dispatcher), std::move(run_loop_lease), std::move(snapshot), std::move(callbacks)));
-  if (!monitor->dispatcher_state_->attached()) {
+  auto dispatcher_state = std::make_unique<iokit_service_monitor::dispatcher_state>(
+      dispatcher, *snapshot, std::move(parameters.handlers));
+  if (!dispatcher_state->attached()) {
     return nullptr;
   }
+  auto run_loop_state = std::make_unique<iokit_service_monitor::run_loop_state>(
+      std::move(run_loop_lease), *snapshot, *dispatcher_state);
+  auto monitor = std::unique_ptr<iokit_service_monitor>(
+      new iokit_service_monitor(std::move(dispatcher_state), std::move(run_loop_state)));
   auto state = monitor->run_loop_state_.get();
   state->run_loop_thread().enqueue(^{ state->start(); });
   return monitor;
 }
 
-inline iokit_service_monitor::iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                                                    detail::iokit_service_monitor_shared_run_loop_thread::lease run_loop_lease,
-                                                    cf::cf_ptr<CFDictionaryRef> matching_dictionary,
-                                                    handlers callbacks)
-    : dispatcher_state_(std::make_unique<dispatcher_state>(std::move(weak_dispatcher), *matching_dictionary, std::move(callbacks))),
-      run_loop_state_(std::make_unique<run_loop_state>(std::move(run_loop_lease), *matching_dictionary, *dispatcher_state_)) {
+inline iokit_service_monitor::iokit_service_monitor(std::unique_ptr<dispatcher_state> dispatcher_state,
+                                                    std::unique_ptr<run_loop_state> run_loop_state) noexcept
+    : dispatcher_state_(std::move(dispatcher_state)),
+      run_loop_state_(std::move(run_loop_state)) {
 }
 
 inline iokit_service_monitor::~iokit_service_monitor() {
