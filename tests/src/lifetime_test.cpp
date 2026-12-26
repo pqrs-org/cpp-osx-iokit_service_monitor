@@ -491,6 +491,61 @@ int main(int argc, char* argv[]) {
     expect(wait(reported.get_future()) == "match handler failed");
   };
 
+  "scan finishes all notifications and rethrows the first handler exception"_test = [] {
+    std::vector<std::string> reported;
+    fixture f(0, 3, [&](const auto& task) {
+      try {
+        task();
+      } catch (const std::runtime_error& error) {
+        reported.emplace_back(error.what());
+      }
+    });
+    unsigned int matches = 0;
+    unsigned int terminations = 0;
+    unsigned int errors = 0;
+    std::unique_ptr<monitor> m;
+    f.with_dispatcher_paused([&] {
+      // The first scanned service is unreadable. The other two must still
+      // be recorded and notified even when every handler throws.
+      unreadable_scanned_service = 103;
+      m = f.make_monitor({
+          .service_matched = [&](auto, auto) {
+            ++matches;
+            throw std::runtime_error("match handler failed");
+          },
+          .service_terminated = [&](auto) {
+            ++terminations;
+            throw std::runtime_error("termination handler failed");
+          },
+          .error_occurred = [&](const auto&, auto) {
+            ++errors;
+            throw std::runtime_error("scan error handler failed");
+          },
+      });
+      f.sync_run_loop();
+    });
+    expect(matches == 2_u);
+    expect(errors == 1_u);
+    expect(terminations == 0_u);
+    expect(reported == std::vector<std::string>{"scan error handler failed"});
+
+    auto advance_scan = [&] {
+      f.with_dispatcher_paused([&] {
+        scanned_services = 0;
+        unreadable_scanned_service.reset();
+        f.clock->set_now(f.clock->now() + 3s);
+      });
+      f.with_dispatcher_paused([] {});
+    };
+    advance_scan();
+    expect(terminations == 2_u);
+    expect(reported == std::vector<std::string>{"scan error handler failed", "termination handler failed"});
+    advance_scan();
+    expect(terminations == 2_u);
+    expect(reported.size() == 2_u);
+    m.reset();
+  };
+
   "monitor destruction waits for a handler passed to make"_test = [] {
     fixture f(1, 1);
     std::promise<void> entered;
