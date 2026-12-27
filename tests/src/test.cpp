@@ -20,13 +20,14 @@ int main() {
       expect(matching_dictionary);
 
       auto monitor = pqrs::osx::iokit_service_monitor::make({
-          .dispatcher = dispatcher,
-          .matching_dictionary = matching_dictionary,
-          .handlers = {
-              .service_matched = [](auto, auto) {},
-              .service_terminated = [](auto) {},
-          },
-      });
+                                                                .dispatcher = dispatcher,
+                                                                .matching_dictionary = matching_dictionary,
+                                                                .handlers = {
+                                                                    .service_matched = [](auto, auto) {},
+                                                                    .service_terminated = [](auto) {},
+                                                                },
+                                                            })
+                         .value();
 
       CFRelease(matching_dictionary);
       expect(static_cast<bool>(monitor));

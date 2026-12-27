@@ -1,3 +1,4 @@
+#include <CoreFoundation/CFPropertyList.h>
 #include <CoreFoundation/CFRunLoop.h>
 #include <IOKit/IOKitLib.h>
 #include <algorithm>
@@ -37,6 +38,7 @@ std::function<void(bool, notification_callback)> observe_notification_registrati
 std::function<void(CFDictionaryRef)> observe_registration_dictionary;
 std::function<void(CFDictionaryRef)> observe_scan_dictionary;
 bool fail_notification_port = false;
+bool fail_property_list_copy = false;
 std::optional<kern_return_t> match_registration_error;
 std::optional<kern_return_t> termination_registration_error;
 IONotificationPortRef fake_create_notification_port(mach_port_t port) {
@@ -64,6 +66,10 @@ kern_return_t fake_add_matching_notification(IONotificationPortRef,
     observe_notification_registration(is_match, {callback, refcon, *iterator});
   }
   return KERN_SUCCESS;
+}
+
+CFPropertyListRef fake_copy_property_list(CFAllocatorRef allocator, CFPropertyListRef value, CFOptionFlags options) {
+  return fail_property_list_copy ? nullptr : CFPropertyListCreateDeepCopy(allocator, value, options);
 }
 
 void fake_destroy_notification_port(IONotificationPortRef port) {
@@ -106,6 +112,7 @@ kern_return_t fake_retain_or_release(io_object_t) {
 }
 } // namespace
 
+#define CFPropertyListCreateDeepCopy fake_copy_property_list
 #define IONotificationPortCreate fake_create_notification_port
 #define IONotificationPortDestroy fake_destroy_notification_port
 #define IOServiceAddMatchingNotification fake_add_matching_notification
@@ -139,6 +146,14 @@ T wait(std::future<T> future) {
   return future.get();
 }
 
+template <typename T, typename Error>
+void expect_make_error(std::expected<T, Error> result, Error error) {
+  boost::ut::expect(!result);
+  if (!result) {
+    boost::ut::expect(result.error() == error);
+  }
+}
+
 struct fixture final {
   fixture(unsigned int initial_services,
           unsigned int scan_services,
@@ -157,6 +172,7 @@ struct fixture final {
     observe_registration_dictionary = {};
     observe_scan_dictionary = {};
     fail_notification_port = false;
+    fail_property_list_copy = false;
     match_registration_error.reset();
     termination_registration_error.reset();
     clock->set_now(pqrs::dispatcher::time_point(2ms));
@@ -171,10 +187,11 @@ struct fixture final {
   auto make_monitor(monitor::handlers callbacks = {}) const {
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
     return monitor::make({
-        .dispatcher = dispatcher,
-        .matching_dictionary = *matching,
-        .handlers = std::move(callbacks),
-    });
+                             .dispatcher = dispatcher,
+                             .matching_dictionary = *matching,
+                             .handlers = std::move(callbacks),
+                         })
+        .value();
   }
 
   auto sync_run_loop() const {
@@ -259,46 +276,62 @@ int main(int argc, char* argv[]) {
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(
         std::make_shared<pqrs::dispatcher::pseudo_time_source>());
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
-    expect(!monitor::make({
-        .dispatcher = dispatcher,
-        .matching_dictionary = *matching,
-        .handlers = {},
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = dispatcher,
+                          .matching_dictionary = *matching,
+                          .handlers = {},
+                      }),
+                      monitor::make_error::shared_run_loop_unavailable);
     dispatcher->terminate();
   };
 
   "make rejects missing or invalid matching dictionaries"_test = [] {
     fixture f(0, 0);
-    expect(!monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = nullptr,
-        .handlers = {},
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = f.dispatcher,
+                          .matching_dictionary = nullptr,
+                          .handlers = {},
+                      }),
+                      monitor::make_error::invalid_matching_dictionary);
 
     auto invalid = pqrs::cf::adopt_cf_ptr(CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
     CFDictionarySetValue(*invalid, CFSTR("invalid"), kCFNull);
-    expect(!monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *invalid,
-        .handlers = {},
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = f.dispatcher,
+                          .matching_dictionary = *invalid,
+                          .handlers = {},
+                      }),
+                      monitor::make_error::invalid_matching_dictionary);
+  };
+
+  "make reports matching dictionary copy failure before native setup"_test = [] {
+    fixture f(0, 0);
+    auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
+    fail_property_list_copy = true;
+    expect_make_error(monitor::make({.dispatcher = f.dispatcher, .matching_dictionary = *matching}),
+                      monitor::make_error::matching_dictionary_copy_failed);
+    fail_property_list_copy = false;
+    expect(notification_registrations == 0_u);
+    expect(notification_ports_destroyed == 0_u);
   };
 
   "make rejects an unavailable dispatcher"_test = [] {
     fixture f(0, 0);
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
-    expect(!monitor::make({
-        .dispatcher = std::weak_ptr<pqrs::dispatcher::dispatcher>{},
-        .matching_dictionary = *matching,
-        .handlers = {},
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = std::weak_ptr<pqrs::dispatcher::dispatcher>{},
+                          .matching_dictionary = *matching,
+                          .handlers = {},
+                      }),
+                      monitor::make_error::dispatcher_unavailable);
 
     f.dispatcher->terminate();
-    expect(!monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *matching,
-        .handlers = {},
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = f.dispatcher,
+                          .matching_dictionary = *matching,
+                          .handlers = {},
+                      }),
+                      monitor::make_error::dispatcher_unavailable);
   };
 
   "make rejects unavailable dispatchers from the native run loop without constructing a monitor"_test = [] {
@@ -313,7 +346,9 @@ int main(int argc, char* argv[]) {
           .dispatcher = dispatcher,
           .matching_dictionary = *matching,
       });
-      done->set_value(!missing && !stopped);
+      done->set_value(!missing && !stopped &&
+                      missing.error() == monitor::make_error::dispatcher_unavailable &&
+                      stopped.error() == monitor::make_error::dispatcher_unavailable);
     });
     expect(wait(done->get_future()));
     expect(notification_registrations == 0_u);
@@ -322,13 +357,14 @@ int main(int argc, char* argv[]) {
 
   "make supports named arguments with default empty handlers"_test = [] {
     fixture f(0, 0);
-    expect(!monitor::make({}));
-    expect(!monitor::make({.dispatcher = f.dispatcher}));
+    expect_make_error(monitor::make({}), monitor::make_error::dispatcher_unavailable);
+    expect_make_error(monitor::make({.dispatcher = f.dispatcher}), monitor::make_error::invalid_matching_dictionary);
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
     auto m = monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *matching,
-    });
+                               .dispatcher = f.dispatcher,
+                               .matching_dictionary = *matching,
+                           })
+                 .value();
     expect(static_cast<bool>(m));
     f.sync_run_loop();
     expect(notification_registrations == 2_u);
@@ -340,12 +376,13 @@ int main(int argc, char* argv[]) {
     fixture f(1, 1);
     std::promise<void> matched;
     auto m = monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr)),
-        .handlers = {.service_matched = [&](auto, auto) {
-          matched.set_value();
-        }},
-    });
+                               .dispatcher = f.dispatcher,
+                               .matching_dictionary = *pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr)),
+                               .handlers = {.service_matched = [&](auto, auto) {
+                                 matched.set_value();
+                               }},
+                           })
+                 .value();
     expect(static_cast<bool>(m));
     wait(matched.get_future());
     f.sync_run_loop();
@@ -359,17 +396,18 @@ int main(int argc, char* argv[]) {
     std::promise<void> matched;
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
     auto m = monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *matching,
-        .handlers = {
-            .service_matched = [&](auto, auto) {
-              matched.set_value();
-            },
-            .error_occurred = [&](const auto&, auto) {
-              failed.set_value();
-            },
-        },
-    });
+                               .dispatcher = f.dispatcher,
+                               .matching_dictionary = *matching,
+                               .handlers = {
+                                   .service_matched = [&](auto, auto) {
+                                     matched.set_value();
+                                   },
+                                   .error_occurred = [&](const auto&, auto) {
+                                     failed.set_value();
+                                   },
+                               },
+                           })
+                 .value();
     expect(static_cast<bool>(m));
     wait(failed.get_future());
     f.run_loop->enqueue(^{ fail_notification_port = false; });
@@ -463,10 +501,11 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<monitor> m;
     f.with_dispatcher_paused([&] {
       m = monitor::make({
-          .dispatcher = f.dispatcher,
-          .matching_dictionary = *input,
-          .handlers = {},
-      });
+                            .dispatcher = f.dispatcher,
+                            .matching_dictionary = *input,
+                            .handlers = {},
+                        })
+              .value();
       CFDictionarySetValue(*input, CFSTR("class"), CFSTR("changed"));
       f.sync_run_loop();
     });
@@ -553,15 +592,16 @@ int main(int argc, char* argv[]) {
     auto gate = release.get_future();
     auto matching = pqrs::cf::adopt_cf_ptr(CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, nullptr, nullptr));
     auto m = monitor::make({
-        .dispatcher = f.dispatcher,
-        .matching_dictionary = *matching,
-        .handlers = {
-            .service_matched = [&](auto, auto) {
-              entered.set_value();
-              gate.wait();
-            },
-        },
-    });
+                               .dispatcher = f.dispatcher,
+                               .matching_dictionary = *matching,
+                               .handlers = {
+                                   .service_matched = [&](auto, auto) {
+                                     entered.set_value();
+                                     gate.wait();
+                                   },
+                               },
+                           })
+                 .value();
     expect(static_cast<bool>(m));
     wait(entered.get_future());
 

@@ -49,7 +49,7 @@ int main() {
       std::cerr << "error_occurred " << message << " " << result << std::endl;
     };
 
-    auto service_monitor = pqrs::osx::iokit_service_monitor::make({
+    auto result = pqrs::osx::iokit_service_monitor::make({
         .dispatcher = dispatcher,
         .matching_dictionary = matching_dictionary,
         .handlers = {
@@ -59,12 +59,15 @@ int main() {
         },
     });
     CFRelease(matching_dictionary);
-    if (!service_monitor) {
+    if (!result) {
+      std::cerr << "Failed to create IOKit service monitor: "
+                << pqrs::osx::iokit_service_monitor::make_error_message(result.error()) << std::endl;
       dispatcher->terminate();
       pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
       return 1;
     }
 
+    auto service_monitor = std::move(*result);
     int received_signal = 0;
     wait_error = sigwait(&signals, &received_signal);
     if (wait_error != 0) {
