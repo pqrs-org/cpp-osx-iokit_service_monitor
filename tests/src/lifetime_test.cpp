@@ -209,7 +209,9 @@ struct fixture final {
 
   auto sync_run_loop() const {
     auto done = std::make_shared<std::promise<void>>();
-    run_loop->enqueue(^{ done->set_value(); });
+    run_loop->enqueue(^{
+      done->set_value();
+    });
     wait(done->get_future());
   }
 
@@ -491,7 +493,9 @@ int main(int argc, char* argv[]) {
                  .value();
     expect(static_cast<bool>(m));
     wait(failed.get_future());
-    f.run_loop->enqueue(^{ fail_notification_port = false; });
+    f.run_loop->enqueue(^{
+      fail_notification_port = false;
+    });
     f.sync_run_loop();
     wait(matched.get_future());
     f.sync_run_loop();
@@ -521,7 +525,9 @@ int main(int argc, char* argv[]) {
     expect(scans == 1_u);
 
     f.clock->set_now(pqrs::dispatcher::time_point(1s));
-    f.run_loop->enqueue(^{ termination_registration_error.reset(); });
+    f.run_loop->enqueue(^{
+      termination_registration_error.reset();
+    });
     f.sync_run_loop();
     wait(registered.get_future());
     f.with_dispatcher_paused([] {});
@@ -540,7 +546,9 @@ int main(int argc, char* argv[]) {
     wait(failed.get_future());
 
     m.reset();
-    f.run_loop->enqueue(^{ fail_notification_port = false; });
+    f.run_loop->enqueue(^{
+      fail_notification_port = false;
+    });
     f.sync_run_loop();
     std::this_thread::sleep_for(1100ms);
     f.sync_run_loop();

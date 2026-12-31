@@ -59,7 +59,9 @@ inline std::expected<std::unique_ptr<iokit_service_monitor>, iokit_service_monit
       new iokit_service_monitor(std::move(dispatcher_state),
                                 std::move(run_loop_state)));
   auto state = monitor->run_loop_state_.get();
-  state->run_loop_thread().enqueue(^{ state->start(); });
+  state->run_loop_thread().enqueue(^{
+    state->start();
+  });
   return monitor;
 }
 
