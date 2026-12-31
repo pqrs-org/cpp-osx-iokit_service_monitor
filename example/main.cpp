@@ -11,8 +11,12 @@ int main() {
   // shutdown can safely wait for callbacks and release the monitor.
   sigset_t signals;
   sigemptyset(&signals);
-  sigaddset(&signals, SIGINT);
-  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+  sigaddset(&signals,
+            SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK,
+                                         &signals,
+                                         nullptr);
+      error != 0) {
     std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
     return EXIT_FAILURE;
   }
@@ -26,11 +30,13 @@ int main() {
 
   int wait_error = 0;
   if (auto matching_dictionary = IOServiceMatching(kIOHIDDeviceKey)) {
-    const auto on_match = [](auto&& registry_entry_id, auto&& service_ptr) {
+    const auto on_match = [](auto&& registry_entry_id,
+                             auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id:" << registry_entry_id << std::endl;
 
       io_name_t name;
-      pqrs::osx::kern_return r = IORegistryEntryGetName(*service_ptr, name);
+      pqrs::osx::kern_return r = IORegistryEntryGetName(*service_ptr,
+                                                        name);
       if (r) {
         std::cout << "IORegistryEntryGetName: " << name << std::endl;
       } else {
@@ -45,7 +51,8 @@ int main() {
       std::cout << std::endl;
     };
 
-    const auto on_error = [](auto&& message, auto&& result) {
+    const auto on_error = [](auto&& message,
+                             auto&& result) {
       std::cerr << "error_occurred " << message << " " << result << std::endl;
     };
 
@@ -69,7 +76,8 @@ int main() {
 
     auto service_monitor = std::move(*result);
     int received_signal = 0;
-    wait_error = sigwait(&signals, &received_signal);
+    wait_error = sigwait(&signals,
+                         &received_signal);
     if (wait_error != 0) {
       std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
     }

@@ -22,7 +22,8 @@ public:
     lease& operator=(const lease&) = delete;
 
     lease(lease&& other) noexcept
-        : owner_(std::exchange(other.owner_, nullptr)),
+        : owner_(std::exchange(other.owner_,
+                               nullptr)),
           thread_(std::move(other.thread_)) {
     }
 
@@ -107,7 +108,8 @@ public:
       return {};
     }
     ++active_states_;
-    return lease(*this, thread_);
+    return lease(*this,
+                 thread_);
   }
 
 private:

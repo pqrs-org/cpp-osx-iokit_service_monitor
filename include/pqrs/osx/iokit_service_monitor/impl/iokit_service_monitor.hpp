@@ -26,12 +26,15 @@ inline std::expected<std::unique_ptr<iokit_service_monitor>, iokit_service_monit
   }
   auto matching_dictionary = parameters.matching_dictionary;
   if (!matching_dictionary ||
-      !CFPropertyListIsValid(matching_dictionary, kCFPropertyListBinaryFormat_v1_0)) {
+      !CFPropertyListIsValid(matching_dictionary,
+                             kCFPropertyListBinaryFormat_v1_0)) {
     return std::unexpected(make_error::invalid_matching_dictionary);
   }
 
   auto snapshot = cf::adopt_cf_ptr(static_cast<CFDictionaryRef>(
-      CFPropertyListCreateDeepCopy(kCFAllocatorDefault, matching_dictionary, kCFPropertyListImmutable)));
+      CFPropertyListCreateDeepCopy(kCFAllocatorDefault,
+                                   matching_dictionary,
+                                   kCFPropertyListImmutable)));
   if (!snapshot) {
     return std::unexpected(make_error::matching_dictionary_copy_failed);
   }
@@ -42,14 +45,19 @@ inline std::expected<std::unique_ptr<iokit_service_monitor>, iokit_service_monit
   }
 
   auto dispatcher_state = std::make_unique<iokit_service_monitor::dispatcher_state>(
-      dispatcher, *snapshot, std::move(parameters.handlers));
+      dispatcher,
+      *snapshot,
+      std::move(parameters.handlers));
   if (!dispatcher_state->attached()) {
     return std::unexpected(make_error::dispatcher_unavailable);
   }
   auto run_loop_state = std::make_unique<iokit_service_monitor::run_loop_state>(
-      std::move(run_loop_lease), *snapshot, *dispatcher_state);
+      std::move(run_loop_lease),
+      *snapshot,
+      *dispatcher_state);
   auto monitor = std::unique_ptr<iokit_service_monitor>(
-      new iokit_service_monitor(std::move(dispatcher_state), std::move(run_loop_state)));
+      new iokit_service_monitor(std::move(dispatcher_state),
+                                std::move(run_loop_state)));
   auto state = monitor->run_loop_state_.get();
   state->run_loop_thread().enqueue(^{ state->start(); });
   return monitor;

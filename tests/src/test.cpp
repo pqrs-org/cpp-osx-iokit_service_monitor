@@ -23,7 +23,8 @@ int main() {
                                                                 .dispatcher = dispatcher,
                                                                 .matching_dictionary = matching_dictionary,
                                                                 .handlers = {
-                                                                    .service_matched = [](auto, auto) {},
+                                                                    .service_matched = [](auto,
+                                                                                          auto) {},
                                                                     .service_terminated = [](auto) {},
                                                                 },
                                                             })

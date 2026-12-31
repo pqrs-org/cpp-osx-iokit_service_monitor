@@ -63,7 +63,8 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
     scan_timer_.start(
         [this] {
           if (active_.load()) {
-            if (std::exchange(scan_on_next_tick_, true)) {
+            if (std::exchange(scan_on_next_tick_,
+                              true)) {
               scan();
             }
           }
@@ -74,10 +75,13 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
   void invoke_service_matched(iokit_registry_entry_id::value_t registry_entry_id,
                               iokit_registry_entry service,
                               std::exception_ptr* _Nullable scan_callback_error = nullptr) {
-    if (consecutive_scan_misses_.insert_or_assign(registry_entry_id, 0).second) {
+    if (consecutive_scan_misses_.insert_or_assign(registry_entry_id,
+                                                  0)
+            .second) {
       deliver_notification([&](const auto& callbacks) {
         if (callbacks.service_matched) {
-          callbacks.service_matched(registry_entry_id, service.get());
+          callbacks.service_matched(registry_entry_id,
+                                    service.get());
         }
       },
                            scan_callback_error);
@@ -100,7 +104,8 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
                     std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     deliver_notification([&](const auto& callbacks) {
       if (callbacks.error_occurred) {
-        callbacks.error_occurred(message, result);
+        callbacks.error_occurred(message,
+                                 result);
       }
     },
                          scan_callback_error);
@@ -111,7 +116,9 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
 private:
   struct notification_scope final {
     explicit notification_scope(dispatcher_state& owner) noexcept
-        : owner_(&owner), previous_(std::exchange(current_, this)) {
+        : owner_(&owner),
+          previous_(std::exchange(current_,
+                                  this)) {
     }
 
     ~notification_scope() {
@@ -152,7 +159,8 @@ private:
       for (auto& [id, misses] : consecutive_scan_misses_) {
         misses = 0;
       }
-      report_error("IOServiceGetMatchingServices is failed.", r);
+      report_error("IOServiceGetMatchingServices is failed.",
+                   r);
       return;
     }
 
@@ -166,18 +174,23 @@ private:
         break;
       }
       uint64_t raw_id;
-      kern_return result = IORegistryEntryGetRegistryEntryID(*service.get(), &raw_id);
+      kern_return result = IORegistryEntryGetRegistryEntryID(*service.get(),
+                                                             &raw_id);
       if (!result) {
         if (!scan_error) {
           scan_error = result;
-          report_error("IORegistryEntryGetRegistryEntryID is failed.", result, &first_callback_error);
+          report_error("IORegistryEntryGetRegistryEntryID is failed.",
+                       result,
+                       &first_callback_error);
         }
         continue;
       }
 
       auto id = iokit_registry_entry_id::value_t(raw_id);
       current_registry_entry_ids.insert(id);
-      invoke_service_matched(id, service, &first_callback_error);
+      invoke_service_matched(id,
+                             service,
+                             &first_callback_error);
       if (!active_.load()) {
         break;
       }
@@ -196,7 +209,8 @@ private:
       }
 
       for (const auto terminated_registry_entry_id : terminated_registry_entry_ids) {
-        invoke_service_terminated(terminated_registry_entry_id, &first_callback_error);
+        invoke_service_terminated(terminated_registry_entry_id,
+                                  &first_callback_error);
         if (!active_.load()) {
           break;
         }

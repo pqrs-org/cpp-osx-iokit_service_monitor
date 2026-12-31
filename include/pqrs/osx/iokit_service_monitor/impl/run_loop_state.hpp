@@ -41,7 +41,8 @@ public:
       if (!notification_port_) {
         schedule_start_retry();
         dispatcher_state_.post([](dispatcher_state& output) {
-          output.report_error("IONotificationPortCreate is failed.", kIOReturnError);
+          output.report_error("IONotificationPortCreate is failed.",
+                              kIOReturnError);
         });
         return;
       }
@@ -54,7 +55,8 @@ public:
         schedule_start_retry();
 
         dispatcher_state_.post([](dispatcher_state& output) {
-          output.report_error("IONotificationPortGetRunLoopSource is failed.", kIOReturnError);
+          output.report_error("IONotificationPortGetRunLoopSource is failed.",
+                              kIOReturnError);
         });
         return;
       }
@@ -82,7 +84,8 @@ public:
         needs_fallback_scan = true;
         needs_registration_retry = true;
         dispatcher_state_.post([r](dispatcher_state& output) {
-          output.report_error("IOServiceAddMatchingNotification is failed.", r);
+          output.report_error("IOServiceAddMatchingNotification is failed.",
+                              r);
         });
       }
     }
@@ -105,7 +108,8 @@ public:
       } else {
         needs_registration_retry = true;
         dispatcher_state_.post([r](dispatcher_state& output) {
-          output.report_error("IOServiceAddMatchingNotification is failed.", r);
+          output.report_error("IOServiceAddMatchingNotification is failed.",
+                              r);
         });
       }
     }
@@ -146,7 +150,11 @@ private:
 
     auto self = this;
     start_retry_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
-        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 1.0, 0, 0, 0,
+        kCFAllocatorDefault,
+        CFAbsoluteTimeGetCurrent() + 1.0,
+        0,
+        0,
+        0,
         ^(CFRunLoopTimerRef) {
           self->stop_start_retry();
           if (self->dispatcher_state_.active_.load()) {
@@ -156,7 +164,9 @@ private:
     if (!start_retry_timer_) {
       std::abort();
     }
-    CFRunLoopAddTimer(run_loop_thread().get_run_loop(), *start_retry_timer_, kCFRunLoopCommonModes);
+    CFRunLoopAddTimer(run_loop_thread().get_run_loop(),
+                      *start_retry_timer_,
+                      kCFRunLoopCommonModes);
   }
 
   void stop_start_retry() {
@@ -179,7 +189,8 @@ private:
     for (const auto& s : services) {
       if (auto registry_entry_id = s.find_registry_entry_id()) {
         dispatcher_state_.post([registry_entry_id, s](dispatcher_state& output) {
-          output.invoke_service_matched(*registry_entry_id, s);
+          output.invoke_service_matched(*registry_entry_id,
+                                        s);
         });
       }
     }
